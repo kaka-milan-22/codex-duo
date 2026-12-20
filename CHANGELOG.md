@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布
+
+默认沿用 Codex 权限和审批设置，保留显式 `--safe`。移除角色 Prompt 对普通功能的统一禁令、全局 Git Hooks 和默认 30 分钟超时。
+
+普通派单保留 Worker 执行、Master 验收和返工，验证方式按任务选择。启动时加 `--strict-review`、显式复验已有工作或授权自动交付时，启用原有 Snapshot、独立测试和结构化审核。普通 PASS 不支持事后追加自动交付。
+
 ## v2.3.1 · 2026-12-20
 
 修复 tracked Diff 或合并后的审核 Diff 超过 192 KiB 时任务失败的问题。Master 逐页读取大 Diff，漏页阻止 PASS。用 `review_existing=true` 可复验当前 worktree 中已有的 untracked 文件。升级后需新建 Master Thread 注册 `task_diff`。

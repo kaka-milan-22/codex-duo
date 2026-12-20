@@ -10,7 +10,11 @@ import (
 
 type object = map[string]any
 
-const maxFixes = 3
+const (
+	maxFixes       = 3
+	standardReview = "standard"
+	strictReview   = "strict"
+)
 
 type agent struct {
 	Version     int     `json:"protocol_version"`
@@ -62,6 +66,7 @@ type report struct {
 	Exit     *int          `json:"observed_test_exit,omitempty"`
 }
 type task struct {
+	ReviewMode        string `json:"review_mode,omitempty"`
 	Dispatch          string `json:"dispatch,omitempty"`
 	ReasonCode        string `json:"dispatch_reason,omitempty"`
 	Recheck           int    `json:"recheck,omitempty"`
@@ -86,6 +91,11 @@ type task struct {
 }
 
 func (t *task) attempt() int { return t.Round + 1 + t.Recheck }
+
+// Checkpoints from before review modes always used strict review.
+func (t *task) strict() bool { return t.ReviewMode != standardReview }
+
+func (t *task) reworkLimitReached() bool { return t.strict() && t.Round >= maxFixes }
 
 type job struct {
 	kind, id, text string
@@ -188,7 +198,7 @@ func (l *loop) begin(j job) {
 	l.starting, l.canceled, l.interruptPending = true, false, false
 	l.user, l.mention, l.expected = "", "", ""
 	l.audit, l.stagedReport, l.stagedReview = nil, nil, nil
-	l.deadline = time.After(l.cfg.timeout)
+	l.deadline = l.cfg.deadline()
 	l.publish()
 }
 func (l *loop) started(id string) {
@@ -201,7 +211,7 @@ func (l *loop) started(id string) {
 	}
 	l.turn, l.starting = id, false
 	l.approvals = map[string]bool{}
-	l.deadline = time.After(l.cfg.timeout)
+	l.deadline = l.cfg.deadline()
 	if l.interruptPending {
 		l.rpc("turn/interrupt", object{"threadId": l.thread, "turnId": id})
 	}
@@ -255,7 +265,7 @@ func (l *loop) finalize(t *task) {
 	if state != "PASS" {
 		l.lastIssue = reason
 	}
-	if l.ownsTurn() && l.busy() && !l.canceled && (l.deadline != nil || len(l.approvals) > 0) && l.active.kind != "human" {
+	if l.ownsTurn() && l.busy() && !l.canceled && (l.starting || l.turn != "" && !l.pastTurns[l.turn]) && l.active.kind != "human" {
 		l.stopTurn()
 	}
 	l.lastState, l.lastSnapshot = state, t.Snapshot
@@ -317,7 +327,7 @@ func (l *loop) refresh(t *task) {
 		l.invalidateLast(t)
 		return
 	}
-	if t.State != "PASS" {
+	if t.State != "PASS" || !t.strict() {
 		return
 	}
 	c, err := l.journal.read()

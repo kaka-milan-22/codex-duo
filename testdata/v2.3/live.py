@@ -58,7 +58,7 @@ A, B = "Kaka", "Dev"
 agents = {}
 managed = case in ("managed", "delivery")
 safe = case not in ("delivery", "counter", "offline")
-flags = (["--safe"] if safe else []) + (
+flags = ["--strict-review"] + (["--safe"] if safe else []) + (
     ["--no-auto-delegate"] if case == "explicit" else []
 )
 if case in ("repair", "delivery", "busy", "managed"):

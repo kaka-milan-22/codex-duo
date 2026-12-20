@@ -101,6 +101,9 @@ func (j journal) readFile(path string) (checkpoint, error) {
 	if last.State != c.Task.State || last.Attempt != c.Task.attempt() {
 		return c, errors.New("inconsistent lifecycle checkpoint")
 	}
+	if !c.Task.strict() && (c.Task.Delivery != nil || c.Task.ReviewExisting || c.Task.Snapshot != "") {
+		return c, errors.New("standard review cannot carry a snapshot or delivery plan")
+	}
 	return c, nil
 }
 func (c checkpoint) latest() lifecycle { return c.Events[len(c.Events)-1] }
@@ -207,7 +210,7 @@ func allowedChange(c *checkpoint, role, to string) bool {
 		case "REVIEW_PENDING":
 			return to == "REVIEWING"
 		case "REVIEWING":
-			return to == "PASS" || to == "REWORK" && c.Task.Round < maxFixes
+			return to == "PASS" || to == "REWORK" && !c.Task.reworkLimitReached()
 		case "REWORK":
 			return to == "ASSIGNED"
 		}

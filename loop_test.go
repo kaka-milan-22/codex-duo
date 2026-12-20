@@ -25,8 +25,7 @@ func tempRepo(t *testing.T) {
 		}
 	})
 	// Only after entering the disposable directory. Restore the caller's
-	// environment before returning to its worktree. Keep fixture-local hooks
-	// and the guards injected by the code under test fully active.
+	// environment before returning to its worktree. Keep fixture-local hooks active.
 	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG_PARAMETERS"} {
 		if os.Getenv(key) != "" {
 			t.Setenv(key, "")
@@ -175,13 +174,17 @@ func TestBindingAndTools(t *testing.T) {
 		h.cfg.safe = safe
 		h.fromUI([]byte(`{"id":5,"method":"thread/start","params":{"permissions":"user","dynamicTools":[{"name":"original"}]}}`))
 		s := h.sent[0]
-		_, sandbox, policy := h.cfg.policy()
-		if !strings.Contains(s, sandbox) || !strings.Contains(s, policy) || strings.Contains(s, `"permissions"`) || !strings.Contains(s, "task_assign") || !strings.Contains(s, "original") || strings.Contains(s, "task_report") {
+		if !strings.Contains(s, "task_assign") || !strings.Contains(s, "original") || strings.Contains(s, "task_report") {
 			t.Fatal(s)
 		}
-		actual := "dangerFullAccess"
+		actual, policy := "readOnly", "untrusted"
 		if safe {
-			actual = "workspaceWrite"
+			actual, policy = "workspaceWrite", "on-request"
+			if !strings.Contains(s, "workspace-write") || !strings.Contains(s, policy) || strings.Contains(s, `"permissions"`) {
+				t.Fatal(s)
+			}
+		} else if !strings.Contains(s, `"permissions":"user"`) || strings.Contains(s, `"sandbox"`) || strings.Contains(s, `"approvalPolicy"`) {
+			t.Fatal(s)
 		}
 		h.fromServer(encode(object{"id": 5, "result": object{"thread": object{"id": "bound", "cwd": wd}, "approvalPolicy": policy, "sandbox": object{"type": actual}}}))
 		if h.thread != "bound" {

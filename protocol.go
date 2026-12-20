@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
 type rpcMessage struct {
@@ -29,7 +28,7 @@ type rpcMessage struct {
 		}
 		Turn           struct{ ID string }
 		Sandbox        struct{ Type string }
-		ApprovalPolicy string
+		ApprovalPolicy any
 	}
 	Error json.RawMessage
 }
@@ -45,6 +44,13 @@ func modify(b []byte, change func(object)) []byte {
 	change(p)
 	r["params"] = encode(p)
 	return encode(r)
+}
+
+// An explicit --safe pins the thread policy, but never the user's cwd.
+func keepSafePolicy(p object) {
+	delete(p, "permissions")
+	delete(p, "sandboxPolicy")
+	delete(p, "approvalPolicy")
 }
 
 var mentionPattern = regexp.MustCompile(`^[ \t]*@([A-Za-z0-9][A-Za-z0-9_-]{0,31})[ \t]+[^\s]`)
@@ -67,7 +73,7 @@ func (l *loop) fromUI(b []byte) {
 		delete(l.approvals, id)
 		l.event("approval.answered", nil)
 		if len(l.approvals) == 0 && !l.canceled {
-			l.deadline = time.After(l.cfg.timeout)
+			l.deadline = l.cfg.deadline()
 			l.approvalDeadline = nil
 			if l.ownsTurn() && l.current.State == "WAITING" {
 				next := "RUNNING"
@@ -93,13 +99,8 @@ func (l *loop) fromUI(b []byte) {
 			l.notice("外部或不匹配的 Thread 不参与协作，使用 /new 重新加入")
 		}
 	case "thread/settings/update":
-		if l.thread != "" && p.ThreadID == l.thread {
-			b = modify(b, func(p object) {
-				delete(p, "permissions")
-				delete(p, "sandboxPolicy")
-				delete(p, "approvalPolicy")
-				delete(p, "cwd")
-			})
+		if l.cfg.safe && l.thread != "" && p.ThreadID == l.thread {
+			b = modify(b, keepSafePolicy)
 		}
 	case "turn/start":
 		if l.thread != "" && p.ThreadID == l.thread {
@@ -123,6 +124,11 @@ func (l *loop) fromUI(b []byte) {
 			ctx := l.turnContext("human")
 			if granted {
 				ctx += "\nDelivery authorization is recorded for the approved snapshot. Only acknowledge it, do not run commands. Duo will report actual delivery results separately."
+			} else if l.cfg.role == "master" && deliveryOnly(l.user) {
+				ctx += "\nDuo could not attach this delivery directive. A standalone grant requires an eligible strict PASS in this thread. Explain that no automatic delivery was authorized. Do not run delivery commands or assign this directive."
+				l.notice("无法追加自动交付。需在原审核 Thread 中有符合条件的严格审核 PASS。")
+			} else if l.cfg.role == "master" && (l.cfg.strictReview || parseGrant(l.user) != nil) {
+				ctx += "\nThis assignment uses strict review. Include one exact test_command for changes. Keep delivery commands out of the assignment. Duo handles authorized delivery after PASS."
 			}
 			if n := l.mention; n != "" {
 				if err := l.resolve(n); err != nil && !(l.cfg.role == "master" && l.knownWorker(n)) {
@@ -135,10 +141,9 @@ func (l *loop) fromUI(b []byte) {
 				}
 			}
 			b = modify(b, func(p object) {
-				delete(p, "permissions")
-				delete(p, "cwd")
-				delete(p, "sandboxPolicy")
-				delete(p, "approvalPolicy")
+				if l.cfg.safe {
+					keepSafePolicy(p)
+				}
 				ac, _ := p["additionalContext"].(object)
 				if ac == nil {
 					ac = object{}
@@ -205,15 +210,11 @@ func (l *loop) fromServer(b []byte) {
 			l.bind, l.resuming = "", ""
 			t := m.Result.Thread
 			root, _ := filepath.EvalSymlinks(t.Cwd)
-			_, _, approval := l.cfg.policy()
-			expected := "dangerFullAccess"
-			if l.cfg.safe {
-				expected = "workspaceWrite"
-			}
-			if (resume == "" || resume == t.ID) && !t.Ephemeral && t.ID != "" && root == l.cfg.root && root != "" && m.Result.Sandbox.Type == expected && m.Result.ApprovalPolicy == approval {
+			policyOK := !l.cfg.safe || m.Result.Sandbox.Type == "workspaceWrite" && m.Result.ApprovalPolicy == "on-request"
+			if (resume == "" || resume == t.ID) && !t.Ephemeral && t.ID != "" && root == l.cfg.root && root != "" && policyOK {
 				l.thread = t.ID
 				l.boundRole(resume != "")
-				l.event("thread.bound", object{"sandbox": expected, "approval": approval})
+				l.event("thread.bound", object{"sandbox": m.Result.Sandbox.Type, "approval": m.Result.ApprovalPolicy})
 				l.publish()
 			} else {
 				l.event("unavailable", object{"sandbox": m.Result.Sandbox.Type, "approval": m.Result.ApprovalPolicy})
@@ -269,8 +270,11 @@ func (l *loop) fromServer(b []byte) {
 					if filepath.IsAbs(name) {
 						name, _ = filepath.Rel(l.cfg.root, name)
 					}
-					if allowed(name) {
+					if reportablePath(name) {
 						l.event("file.change", object{"file": name, "status": p.Item.Status, "origin": l.active.kind})
+						if l.audit != nil && p.Item.Status == "completed" {
+							l.edits = append(l.edits, name)
+						}
 					}
 				}
 			}
@@ -280,17 +284,6 @@ func (l *loop) fromServer(b []byte) {
 		}
 		if l.audit != nil && l.turn != "" && l.turn == p.TurnID && !l.canceled {
 			l.audit.record(p.Item)
-			if p.Item.Type == "fileChange" && p.Item.Status == "completed" {
-				for _, f := range p.Item.Changes {
-					name := f.Path
-					if filepath.IsAbs(name) {
-						name, _ = filepath.Rel(l.cfg.root, name)
-					}
-					if allowed(name) {
-						l.edits = append(l.edits, name)
-					}
-				}
-			}
 			if p.Item.Type == "agentMessage" && (p.Item.Phase == "final_answer" || p.Item.Phase == "") {
 				l.finalAnswer = p.Item.Text
 			}
@@ -316,7 +309,7 @@ func (l *loop) fromServer(b []byte) {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request":
 		if l.turn != "" && (p.TurnID == "" || p.TurnID == l.turn) {
 			if len(l.approvals) == 0 {
-				l.approvalDeadline = time.After(l.cfg.timeout)
+				l.approvalDeadline = l.cfg.deadline()
 				if l.ownsTurn() && (l.current.State == "RUNNING" || l.current.State == "REVIEWING") {
 					l.change(l.current, "WAITING", m.Method)
 				}

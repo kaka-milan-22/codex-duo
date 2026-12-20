@@ -146,14 +146,14 @@ func printLifecycle(root string) error {
 		pending++
 	}
 	if t.Dispatch != "" {
-		fmt.Printf("Assignment %s · owner=%s · reworks=%d · %.120q\n", t.Dispatch, t.Target, t.Round, t.Objective)
+		fmt.Printf("Assignment %s · owner=%s · mode=%s · reworks=%d · %.120q\n", t.Dispatch, t.Target, t.ReviewMode, t.Round, t.Objective)
 	}
 	source := "—"
 	if t.Report != nil {
 		source = t.Report.Source
 	}
 	state := t.State
-	if state == "PASS" && (len(c.Steps) == 0 || c.CommittedSnapshot != "" || c.Notified != "") {
+	if state == "PASS" && t.strict() && (len(c.Steps) == 0 || c.CommittedSnapshot != "" || c.Notified != "") {
 		s, err := snapshotAt(root)
 		if err != nil || s.ID != c.expectedSnapshot() {
 			state = "STALE"

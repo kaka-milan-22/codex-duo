@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// A v22 peer assumes every assignment has a Snapshot and cannot run
+// standard reviews. Do not pair it with a new process during an upgrade.
+const peerProtocol = 23
+
 func (l *loop) publish() {
 	state := "IDLE"
 	switch {
@@ -17,7 +21,7 @@ func (l *loop) publish() {
 	case l.busy():
 		state = "BUSY"
 	}
-	a := agent{Version: 22, RoleVersion: roleVersion, NoAuto: l.cfg.noAuto, Name: l.cfg.name, Role: l.cfg.role, Root: l.cfg.root, Thread: l.thread, PID: os.Getpid(), Status: state, Safe: l.cfg.safe, Last: l.registry[l.cfg.name].Last}
+	a := agent{Version: peerProtocol, RoleVersion: roleVersion, NoAuto: l.cfg.noAuto, Name: l.cfg.name, Role: l.cfg.role, Root: l.cfg.root, Thread: l.thread, PID: os.Getpid(), Status: state, Safe: l.cfg.safe, Last: l.registry[l.cfg.name].Last}
 	if l.current != nil {
 		a.Current = &l.current.ID
 	}
@@ -30,7 +34,7 @@ func (l *loop) publish() {
 func (l *loop) watchTask() {
 	l.taskDeadline = nil
 	if l.current != nil && l.peer.Status != "WAITING_APPROVAL" && len(l.approvals) == 0 {
-		l.taskDeadline = time.After(l.cfg.timeout)
+		l.taskDeadline = l.cfg.deadline()
 	}
 }
 func (l *loop) post(kind, id string, body any) bool {
@@ -127,7 +131,7 @@ func (l *loop) receive(d delivery) {
 		if l.peer.Thread != "" && (a.Name != l.peer.Name || a.Thread != l.peer.Thread) {
 			l.offline("OFFLINE")
 		}
-		if a.Version != 22 || a.RoleVersion != roleVersion {
+		if a.Version != peerProtocol || a.RoleVersion != roleVersion {
 			if l.registry[a.Name].Status != "FAILED" {
 				l.notice("Duo 协议版本不一致，完成原任务后使用相同版本重新启动双方")
 			}

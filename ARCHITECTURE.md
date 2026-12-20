@@ -1,16 +1,18 @@
-# Codex Duo v2.3.1 架构
+# Codex Duo 架构
 
 ## Role Protocol v1
 
-`role.go` 是职责模板和身份的唯一来源。Agent ID 由 Project ID、启动角色和名称组成。Registry 的传输版本仍为 22，额外协商角色版本，拒绝混用旧端。托管模式启动时已知同伴名称，手动模式可先离线。每次 Turn 从当前 Registry 读取状态，启动时的成员快照不决定路由。
+`role.go` 是职责模板和身份的唯一来源。Agent ID 由 Project ID、启动角色和名称组成。Registry 的传输版本为 23，拒绝与强制 Snapshot 的旧端混用。角色版本保持 v1。托管模式启动时已知同伴名称，手动模式可先离线。每次 Turn 从当前 Registry 读取状态，启动时的成员快照不决定路由。
 
 核对 [Codex app-server 协议](https://developers.openai.com/codex/app-server/) 和 0.179.0 本机 `codex app-server generate-json-schema --experimental`。非 ephemeral `thread/start` 在已有 `developerInstructions` 之后追加 Duo 的应用角色说明和身份，按角色注册 Dynamic Tools。`thread/resume` 只对私有目录中有同项目、同名、同角色、同权限记录的 ID 重注入职责，复用 Codex 持久化的 Tools。恢复响应再核对 Thread、cwd 和权限。禁止用 path 或 history 替换协作来源。恢复时更新序列起点，防止消息和任务 ID 与旧进程冲突。`turn/start` 仅在 `additionalContext` 补实时成员、当前任务和路由提示。用户的 AGENTS.md 和全局配置保持原样。
 
-Master 在普通 Turn 理解需求，直接回答咨询或调用 `task_assign`，没有额外分类请求。Runtime 校验角色、原始 @目标、自动派单开关、任务边界和一次派单限制。派单后拒绝同 Turn 的状态轮询。检测到 Master 在可派单时使用 fileChange 会提醒并阻止该 Turn 再转派。审核中的 fileChange 阻止 PASS，Snapshot 仍须匹配。提醒不拦截任意 Shell 写入，尤其 YOLO 下应信任两个会话及本机环境。
+Master 在普通 Turn 理解需求，直接回答咨询或调用 `task_assign`，没有额外分类请求。Runtime 校验角色、原始 @目标、自动派单开关、任务边界和一次派单限制。派单后拒绝同 Turn 的状态轮询。检测到 Master 在可派单时使用 fileChange 会提醒并阻止该 Turn 再转派。严格审核期间，Master 的 fileChange 会阻止 PASS。
+
+NATIVE 模式只启动 `codex app-server --stdio`，保留 TUI 的权限、审批和 cwd 字段。显式 `--safe` 固定 workspace-write / on-request，并校验绑定响应。两种模式均不注入全局 Git Hooks。只有显式指定正数 `--timeout` 时才为 Turn、审批和任务启动计时器。用户中断和队列取消独立于计时器。
 
 ## 排队和恢复
 
-`dispatch.go` 在原有单活动任务之外维护最多 64 个尚未开始的请求。仅持 Master 锁的进程写入私有 `waiting.json`，记录任务边界、目标、授权和模式。原始用户文本只驻留内存，重启后依赖结构化任务说明和验收条件。离线或上一任务未结束时返回 QUEUED 和 ID，支持查询和取消，不声称已启动。命名任务不改投，未命名的首次离线请求等待第一个符合条件的 Worker。等前一任务终态通知确认且 Worker 空闲后才捕获新基线。绑定 Manifest 的发布需要立即核对，不能延迟入队。
+`dispatch.go` 在原有单活动任务之外维护最多 64 个尚未开始的请求。仅持 Master 锁的进程写入私有 `waiting.json`，记录任务边界、目标、授权和审核模式。原始用户文本只驻留内存，重启后依赖结构化任务说明和验收条件。离线或上一任务未结束时返回 QUEUED 和 ID，支持查询和取消，不声称已启动。命名任务不改投，未命名的首次离线请求等待第一个符合条件的 Worker。严格任务在出队执行时捕获新基线。绑定 Manifest 的发布需要立即核对，不能延迟入队。
 
 先将 ASSIGNED 写入原 journal，再移除队头。若此时崩溃，对照当前任务 ID 去重。首次 ASSIGNED 或 QUEUED 尚未领取且原 PID 已退出时，允许同名 Worker 经 journal 锁核对后接续。STARTING 及以后不重放，返工仍绑定原 Worker。Worker 手动 Turn 在任务期间延后，不能用 steer 混入执行或审核 Turn。原生中断和审批继续有效。
 
@@ -22,7 +24,7 @@ TUI A ⇄ Master bridge ⇄ app-server A
 TUI B ⇄ Worker bridge ⇄ app-server B
 ```
 
-protocol.go 在 WebSocket 与 stdio 间转发 JSON-RPC，基于 Codex 0.179.0 experimental Schema。核对请求 ID、cwd、权限后绑定非 ephemeral Thread，只采信对应 Turn 和 Attempt。link.go 按 UID 和 worktree 隔离 Socket 与角色锁。macOS 校验 PID 和 Binary 身份。协议 22 要求两端权限相同。exchange.go 核对两端 Thread 和消息 ID，入队后 ACK。每 15 秒可用原 ID 重发，最多两次。
+protocol.go 在 WebSocket 与 stdio 间转发 JSON-RPC，基于 Codex 0.179.0 experimental Schema。核对请求 ID、cwd 和启动模式后绑定非 ephemeral Thread，只采信对应 Turn 和 Attempt。link.go 按 UID 和 worktree 隔离 Socket 与角色锁。macOS 校验 PID 和 Binary 身份。两端的 `--safe` 选项须一致。exchange.go 核对两端 Thread 和消息 ID，入队后 ACK。每 15 秒可用原 ID 重发，最多两次。
 
 tmux.go 用独立 Socket 和锁管理两个 Window。启动核对双方 PID 和 Thread，销毁前验证 owner、Session、Window、Pane。detach 保留 PTY。view.go 原子写出状态，iterm.go 按 Pane、Window 和 Session UUID 更新标题与 idle、working、waiting、background、done、error 状态，不回退到焦点窗口。
 
@@ -34,13 +36,17 @@ ASSIGNED → QUEUED → STARTING → RUNNING → REPORT_PENDING
                              ↘ REWORK → ASSIGNED → QUEUED
 ```
 
-Master 用 task_assign 派单，可用 task_wait 等待。Worker 未提交有效 task_report 时自动收集最终回答、fileChange 和 commandExecution，拒报附警告。双方以最近一次匹配测试为准，中断或缺 exitCode 清空旧成功。改动须双方测试通过，Master 另须读取指定文件。task_review 受 [Schema](review.schema.json) 约束，FAIL 须含阻塞项。无有效结论则 FAILED。
+Master 用 task_assign 派单，可用 task_wait 等待。Worker 未提交有效 task_report 时自动收集最终回答、fileChange 和 commandExecution，拒报附警告。两种模式均由 Master 在审核 Turn 调用 task_review，缺少结论则 FAILED。审核模式随队列和 journal 持久化。没有 `review_mode` 的旧记录沿用严格审核。
+
+普通任务使用 `standard`。Runtime 不扫描 worktree，测试命令可选。Master 根据目标自行核验，review 可用 `PASS 原因`、`FAIL 返工要求`、`BLOCKED 原因`，也兼容原结构化结论。FAIL 返回原 Worker，BLOCKED 以 FAILED 结束。普通 PASS 不参与 Snapshot 漂移检查，也不能追加自动交付授权。
+
+Master 的 `--strict-review`、单次 `review_existing=true` 或有效自动交付授权会选择 `strict`。双方以最近一次匹配测试为准，中断或缺 exitCode 清空旧成功。改动须双方测试通过，Master 另须读取指定文件。task_review 受 [Schema](review.schema.json) 约束，FAIL 须含阻塞项，最多返工三次。
 
 journal.go 在锁内校验身份、状态和序号，经 fsync、rename 和目录同步更新 current.json，下一任务前归档。recovery.go 响应消息并每 600 ms 检查待办，按事件 ID 去重。生命周期收据独立于 Socket ACK。已领取且结果不明的执行或审核进入 INTERRUPTED。
 
 普通 PASS 在审核 Thread 提示。异常终态、无法复验的 STALE 和交付结果触发通知 Turn。每次运行最多尝试三次，未确认可恢复。ACK 无法证明已读。
 
-## Snapshot 与交付
+## 严格审核的 Snapshot 与自动交付
 
 snapshot.go 哈希 HEAD、status、index、完整 diff、文件 mode 和字节。默认从审核正文和读取命令中省略未变的 untracked 基线。复验已有工作时，Master 可在 task_assign 指定 `review_existing=true` 将这些文件纳入审核。两种方式生成同一 Snapshot ID，保留基线缺失检查和交付归属。单文件和 Git metadata 各限 192 KiB，tracked patch 和合成新增文本各限 4 MiB。拒绝冲突、二进制、symlink 和敏感路径。无法无损传输的非 UTF-8 diff 会阻止审核。
 

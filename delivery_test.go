@@ -210,26 +210,31 @@ func TestPreCommitHookCannotSmuggleChanges(t *testing.T) {
 
 // Optional live probe, explicit invocation only. The default suite above uses
 // real temporary Git repositories without requiring Codex or iTerm.
-func TestNativeWorkerGuard(t *testing.T) {
-	if os.Getenv("DUO_LIVE_GUARD") != "1" {
-		t.Skip("opt in with DUO_LIVE_GUARD=1 to run the native app-server probe")
+func TestNativeGitCommands(t *testing.T) {
+	if os.Getenv("DUO_LIVE_GIT") != "1" {
+		t.Skip("opt in with DUO_LIVE_GIT=1 to run the native app-server probe")
 	}
 	tempRepo(t)
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("HOME", home)
+	// Simulate a user-selected writable profile in this disposable fixture.
+	writeFile(t, filepath.Join(home, "config.toml"), "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n")
 	root, err := projectRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, "config", "user.name", "DuoTest")
 	gitCmd(t, "config", "user.email", "test@example.invalid")
-	writeFile(t, "test.txt", "unreviewed")
+	writeFile(t, "test.txt", "fixture")
 	gitCmd(t, "add", "test.txt")
-	for _, safe := range []bool{false, true} {
+	bare := t.TempDir()
+	gitCmd(t, "init", "--bare", "-q", bare)
+	for _, safe := range []bool{true, false} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, sandbox, approval := (config{safe: safe}).policy()
-		cmd := background(ctx, guardedOptions([]string{"app-server", "--stdio", "-c", "sandbox_mode=\"" + sandbox + "\"", "-c", "approval_policy=\"" + approval + "\""})...)
+		cfg := config{safe: safe}
+		cmd := background(ctx, cfg.serverArgs()...)
 		in, _ := cmd.StdinPipe()
 		out, _ := cmd.StdoutPipe()
 		if err := cmd.Start(); err != nil {
@@ -258,24 +263,30 @@ func TestNativeWorkerGuard(t *testing.T) {
 		}
 		ask(1, "initialize", object{"clientInfo": object{"name": "duo_test", "version": "1"}})
 		send.Encode(object{"method": "initialized", "params": object{}})
-		// Distinguish a real rejection from a missing Git binary, wrong cwd,
-		// unconfigured guard or empty index. No thread or model is started.
 		probe := `test "$(git diff --cached --name-only)" = test.txt &&
-			test "$(git hook list reference-transaction)" = codexduoreferencetransaction &&
-			test "$(git hook list pre-commit)" = codexduoprecommit &&
-			test "$(git hook list pre-push)" = codexduoprepush`
+			! git hook list reference-transaction | grep -q codexduo &&
+			! git hook list pre-commit | grep -q codexduo &&
+			! git hook list pre-push | grep -q codexduo`
 		check := ask(2, "command/exec", object{"cwd": root, "command": []string{"/bin/sh", "-c", probe}})
 		if check.Result.ExitCode == nil || *check.Result.ExitCode != 0 {
-			t.Fatal("fixture index or native Git guards unavailable", sandbox)
+			t.Fatal("fixture unavailable or Duo hooks leaked", cfg.mode())
 		}
-		r := ask(3, "command/exec", object{"cwd": root, "command": []string{"git", "commit", "-m", "unreviewed"}})
-		if r.Result.ExitCode == nil || *r.Result.ExitCode == 0 {
-			t.Fatal("unreviewed commit allowed", sandbox)
+		if !safe {
+			for n, command := range [][]string{
+				{"git", "commit", "-m", "native command"},
+				{"git", "branch", "demo"},
+				{"git", "tag", "v1"},
+				{"git", "push", bare, "refs/heads/demo"},
+			} {
+				r := ask(n+3, "command/exec", object{"cwd": root, "command": command})
+				if r.Result.ExitCode == nil || *r.Result.ExitCode != 0 {
+					t.Fatal("native Git command failed", command)
+				}
+			}
+			gitCmd(t, "rev-parse", "--verify", "refs/tags/v1")
+			gitCmd(t, "-C", bare, "rev-parse", "--verify", "refs/heads/demo")
 		}
-		if _, e := gitInfo("rev-parse", "--verify", "HEAD"); e == nil {
-			t.Fatal("HEAD changed")
-		}
-		t.Logf("Worker %s / %s commit exit %d, HEAD absent", sandbox, approval, *r.Result.ExitCode)
+		t.Logf("%s: no Duo Git guards", cfg.mode())
 		in.Close()
 		cancel()
 	}

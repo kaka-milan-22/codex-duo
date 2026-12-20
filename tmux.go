@@ -30,9 +30,9 @@ func (p pane) title() string {
 }
 
 type session struct {
-	Root, Dir, ID, Server string
-	Safe, NoAuto          bool
-	Panes                 []pane
+	Root, Dir, ID, Server      string
+	Safe, NoAuto, StrictReview bool
+	Panes                      []pane
 }
 
 var unsafeLabel = regexp.MustCompile("[^a-zA-Z0-9_-]+")
@@ -70,12 +70,13 @@ func integrationCommand(cmd string) bool {
 func integration(action string, args []string) error {
 	f := flag.NewFlagSet("codex-duo "+action, flag.ContinueOnError)
 	var master, worker string
-	var safe, noAuto bool
+	var safe, noAuto, strictReview bool
 	if action == "up" {
 		f.StringVar(&master, "master", "A", "Master name")
 		f.StringVar(&worker, "worker", "B", "Worker name")
 		f.BoolVar(&noAuto, "no-auto-delegate", false, "require explicit @Worker")
-		f.BoolVar(&safe, "safe", false, "use workspace-write/on-request for both agents (default YOLO)")
+		f.BoolVar(&safe, "safe", false, "enforce workspace-write/on-request for both agents (default native Codex)")
+		f.BoolVar(&strictReview, "strict-review", false, "require snapshot and verification evidence for all assignments")
 	}
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -127,7 +128,7 @@ func integration(action string, args []string) error {
 			}
 			return nil
 		}
-		s.Safe, s.NoAuto = safe, noAuto
+		s.Safe, s.NoAuto, s.StrictReview = safe, noAuto, strictReview
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 		err = s.create(ctx, master, worker)
 		cancel()
@@ -144,12 +145,14 @@ func integration(action string, args []string) error {
 				conflict = conflict || s.Panes[1].Name != worker
 			case "no-auto-delegate":
 				conflict = conflict || noAuto != s.NoAuto
+			case "strict-review":
+				conflict = conflict || strictReview != s.StrictReview
 			case "safe":
 				conflict = conflict || safe != s.Safe
 			}
 		})
 		if conflict {
-			return errors.New("existing names or permissions differ. Inspect status, then use attach or explicitly down")
+			return errors.New("existing session options differ. Inspect status, then use attach or explicitly down")
 		}
 	}
 	if action == "down" {
@@ -334,6 +337,9 @@ func (s *session) create(ctx context.Context, master, worker string) (err error)
 		if s.NoAuto {
 			args = append(args, "--no-auto-delegate")
 		}
+		if s.StrictReview {
+			args = append(args, "--strict-review")
+		}
 		if s.Safe {
 			args = append(args, "--safe")
 		}
@@ -467,8 +473,7 @@ func (s session) describe() error {
 	if err != nil {
 		return err
 	}
-	mode, sandbox, approval := (config{safe: s.Safe}).policy()
-	fmt.Printf("%s %s · %s (%s / %s) · %s\n", sessionName(s.Root), s.ID, mode, sandbox, approval, s.Dir)
+	fmt.Printf("%s %s · %s · strict-review=%t · %s\n", sessionName(s.Root), s.ID, (config{safe: s.Safe}).mode(), s.StrictReview, s.Dir)
 	var states [2]paneState
 	for i, p := range s.Panes {
 		state, e := s.state(p)
@@ -482,7 +487,7 @@ func (s session) describe() error {
 				info += fmt.Sprintf(" task=%s %s reworks=%d", *state.Agent.Current, state.Task, state.Reworks)
 			} else if state.LastState != "" {
 				last := state.LastState
-				if last == "PASS" {
+				if last == "PASS" && state.Snapshot != "" {
 					snap, err := snapshotAt(s.Root)
 					expected := state.Snapshot
 					if c, e := (journal{projectDir(s.Root)}).read(); e == nil && c.Task.Snapshot == expected {

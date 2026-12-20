@@ -32,9 +32,11 @@ test "$one" = "$("$bin" status)"
 if "$bin" up --worker Other </dev/null >"$base/unexpected"; then exit 1; fi
 "$bin" detach
 cd "$right"
-"$bin" up --safe </dev/null >"$base/second"
+"$bin" up --strict-review </dev/null >"$base/second"
 two=$("$bin" status)
 echo "$two"
+echo "$two" | grep -F 'NATIVE · strict-review=true'
+if "$bin" up --strict-review=false </dev/null >"$base/conflict"; then exit 1; fi
 test "$one" != "$two"
 "$bin" down
 cd "$left"
@@ -42,7 +44,7 @@ test "$one" = "$("$bin" status)"
 "$bin" down
 "$bin" up --safe </dev/null >"$base/restart"
 "$bin" down
-echo 'PASS: custom names, safe, reuse, canonical roots, two projects and scoped down'
+echo 'PASS: custom names, native, safe, strict review, reuse, canonical roots, two projects and scoped down'
 # Only this isolated test repository uses an intentionally failing Codex executable.
 printf '%s\n' '#!/bin/sh' 'exit 45' >"$base/stub/codex"
 chmod +x "$base/stub/codex"

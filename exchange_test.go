@@ -155,6 +155,7 @@ func review(t *testing.T, h *harness, verdict string) {
 func TestTwoVisibleSessions(t *testing.T) {
 	tempRepo(t)
 	a, b := pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	task := a.current
 	wait := a.current.ID
@@ -187,6 +188,7 @@ func TestTwoVisibleSessions(t *testing.T) {
 func TestReworkLimit(t *testing.T) {
 	tempRepo(t)
 	a, b := pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	task := a.current
 	a.completed("completed")
@@ -250,6 +252,7 @@ func TestCancelWhileQueued(t *testing.T) {
 func TestSnapshotVerdict(t *testing.T) {
 	tempRepo(t)
 	a, b := pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	task := a.current
 	a.completed("completed")
@@ -264,6 +267,7 @@ func TestSnapshotVerdict(t *testing.T) {
 func TestWaitTimeoutAndMissingEvidence(t *testing.T) {
 	tempRepo(t)
 	a, b := pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	a.tool("task_wait", object{"task_id": a.current.ID})
 	a.answerWait(false, "timeout")

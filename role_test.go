@@ -119,6 +119,7 @@ func TestRoleCorrectionAndReviewEdits(t *testing.T) {
 	}
 	a.completed("completed")
 	a, b = pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	a.completed("completed")
 	deliverAttempt(t, a, b, 0)

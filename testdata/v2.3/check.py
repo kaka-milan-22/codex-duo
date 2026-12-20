@@ -39,8 +39,11 @@ for name, role, stream in [("Kaka", "master", a), ("Dev", "worker", b)]:
     assert event["auto_delegate"] == (case != "explicit")
     binding = one(stream, "thread.bound")
     assert binding["thread"] == event["thread"]
-    assert binding["sandbox"] == ("workspaceWrite" if safe else "dangerFullAccess")
-    assert binding["approval"] == ("on-request" if safe else "never")
+    if safe:
+        assert binding["sandbox"] == "workspaceWrite"
+        assert binding["approval"] == "on-request"
+    else:
+        assert one(stream, "start")["mode"] == "NATIVE"
     if case == "roles":
         before = read(name + "1")
         assert one(before, "thread.bound")["thread"] == binding["thread"]

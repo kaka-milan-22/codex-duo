@@ -328,14 +328,14 @@ func TestReleaseControllerOffline(t *testing.T) {
 				code, out := 0, ""
 				switch s.Phase {
 				case "stage", "commit", "tag":
-					if cmd[0] != "git" || cmd[7] != map[string]string{"stage": "add", "commit": "-c", "tag": "tag"}[s.Phase] || s.Phase == "commit" && cmd[11] != "commit" {
+					if cmd[0] != "git" || cmd[1] != map[string]string{"stage": "add", "commit": "-c", "tag": "tag"}[s.Phase] || s.Phase == "commit" && (cmd[2] != "hook.duocheck.event=reference-transaction" || cmd[5] != "commit") {
 						t.Fatal(cmd)
 					}
 					if result, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput(); err != nil {
 						t.Fatal(err, string(result))
 					}
 				case "push", "push-tag":
-					if cmd[7] != "push" || !strings.HasPrefix(cmd[len(cmd)-1], s.Commit+":refs/") {
+					if cmd[0] != "git" || cmd[1] != "push" || !strings.HasPrefix(cmd[len(cmd)-1], s.Commit+":refs/") {
 						t.Fatal(cmd)
 					}
 				case "check-repo":

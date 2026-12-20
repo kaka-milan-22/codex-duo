@@ -96,6 +96,7 @@ func TestLargeMixedReview(t *testing.T) {
 	writeFile(t, "tracked", strings.Repeat("baseline edit\n", 8000))
 	writeFile(t, "prior", "unchanged baseline\n")
 	a, b := pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	a.completed("completed")
 	relay(a, b)

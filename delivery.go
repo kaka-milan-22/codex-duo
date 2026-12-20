@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -46,7 +45,11 @@ var scopeLine = regexp.MustCompile(`^(首发|首发发布|发布)清单[：:] *(
 var ambiguousGrant = regexp.MustCompile(`(?i)引用|示例|例子|原文|转述|不授权|未授权|(?:禁止|不要|不得|不允许|先别|不可|别)\s*(?:自动|实际|正式|直接|进行|git\s+)*(?:执行|交付|发布|提交|推送|授权|操作|打标|commit|push|tag|release)|\b(quote[ds]?|examples?|do not|don't|never|not authorized)\b`)
 var failureGate = regexp.MustCompile(`((?:如果|若|如)[^，,。！？]*验收[^，,。！？]*(失败|未通过|不通过)[，,]\s*)不得发布`)
 
-func authorize(text string) *deliveryPlan {
+func deliveryOnly(text string) bool {
+	return directive.MatchString(strings.TrimRight(text, " \t\r\n"))
+}
+
+func parseGrant(text string) *deliveryPlan {
 	// Only an unindented final line can grant delivery. Do not interpret
 	// punctuation as a line break or strip indentation from the first line.
 	text = strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), " \t\n")
@@ -94,6 +97,14 @@ func authorize(text string) *deliveryPlan {
 		}
 	}
 	if fence != "" {
+		return nil
+	}
+	return p
+}
+
+func authorize(text string) *deliveryPlan {
+	p := parseGrant(text)
+	if p == nil {
 		return nil
 	}
 	if p.Initial || p.Release == "release" {
@@ -148,26 +159,6 @@ func originDigest() string {
 		return ""
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))
-}
-
-// Git 2.54 supports additive config hooks. No hooks are installed into
-// the repo, existing hook files and Git settings remain in effect.
-func guardedOptions(opts []string) []string {
-	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
-	if n < 0 || n > 1000 {
-		return opts
-	}
-	set := func(k, v string) { opts = append(opts, "-c", "shell_environment_policy.set."+k+"="+strconv.Quote(v)) }
-	for _, event := range []string{"reference-transaction", "pre-commit", "pre-push"} {
-		name := "hook.codexduo" + strings.ReplaceAll(event, "-", "")
-		for _, kv := range [][2]string{{name + ".event", event}, {name + ".command", "false"}} {
-			set(fmt.Sprint("GIT_CONFIG_KEY_", n), kv[0])
-			set(fmt.Sprint("GIT_CONFIG_VALUE_", n), kv[1])
-			n++
-		}
-	}
-	set("GIT_CONFIG_COUNT", strconv.Itoa(n))
-	return opts
 }
 
 func deliveryFiles(c *checkpoint) ([]string, error) {
@@ -570,11 +561,6 @@ func (l *loop) ship(c *checkpoint) {
 				}
 				return
 			}
-			// The server uses the session's configured sandbox. No override or
-			// escalation on denial. Only release Duo's own per-process Git guards.
-			if cmd[0] == "git" && cmd[1] != "ls-remote" {
-				cmd = append([]string{"git", "-c", "hook.codexduoreferencetransaction.enabled=false", "-c", "hook.codexduoprecommit.enabled=false", "-c", "hook.codexduoprepush.enabled=false"}, cmd[1:]...)
-			}
 			l.shipping = l.rpc("command/exec", object{"command": cmd, "cwd": l.cfg.root, "timeoutMs": 60000})
 			l.shipDeadline = time.After(70 * time.Second)
 			l.publish()
@@ -627,19 +613,18 @@ func (l *loop) recheck(c *checkpoint) bool {
 // Only a standalone human directive in the reviewing Master thread can
 // extend delivery for its current accepted task. Never retry failed steps.
 func (l *loop) extendDelivery(text string) bool {
-	if l.cfg.role != "master" || l.latest == nil || l.latest.State != "PASS" || l.current != nil || l.busy() {
+	if l.cfg.role != "master" || l.latest == nil || l.latest.State != "PASS" || !l.latest.strict() || l.current != nil || l.busy() {
 		return false
 	}
-	line := strings.TrimRight(text, " \t\r\n")
-	if !directive.MatchString(line) {
+	if !deliveryOnly(text) {
 		return false
 	}
-	p := authorize(line)
+	p := authorize(text)
 	if p == nil {
 		return false
 	}
 	c, err := l.journal.update(func(c *checkpoint) error {
-		if c.Task.ID != l.latest.ID || c.Task.State != "PASS" || !l.owns(c) || c.ReviewThread != l.thread || c.Notified == "" {
+		if c.Task.ID != l.latest.ID || !c.Task.strict() || c.Task.State != "PASS" || !l.owns(c) || c.ReviewThread != l.thread || c.Notified == "" {
 			return errConflict
 		}
 		for _, s := range c.Steps {

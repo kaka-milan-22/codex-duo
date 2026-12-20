@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Admission FIFO, written only by the holder of master.lock. A queued
@@ -12,6 +13,7 @@ import (
 type queuedTask struct {
 	assignment
 	ID, Master, Dispatch string
+	ReviewMode           string `json:"review_mode,omitempty"`
 	Safe                 bool
 	Plan                 *deliveryPlan
 }
@@ -73,15 +75,24 @@ func (l *loop) queuedTool(id string, cancel bool, ok func(any), fail func(string
 			state = "CANCELED"
 			l.event("request.canceled", object{"request_id": id, "reason": "explicit task_cancel"})
 		}
-		ok(object{"task_id": id, "state": state, "target": r.Target})
+		ok(object{"task_id": id, "state": state, "target": r.Target, "review_mode": r.ReviewMode})
 		return true
 	}
 	return false
 }
 
 func (l *loop) assignRequest(a assignment) (object, error) {
+	if deliveryOnly(l.user) {
+		return nil, errors.New("a standalone delivery directive cannot start a new assignment")
+	}
 	l.seq++
-	r := queuedTask{assignment: a, ID: fmt.Sprintf("task-%s-%d", l.thread, l.seq), Master: l.cfg.name, Safe: l.cfg.safe, Dispatch: "automatic", Plan: authorize(l.user)}
+	r := queuedTask{assignment: a, ID: fmt.Sprintf("task-%s-%d", l.thread, l.seq), Master: l.cfg.name, Safe: l.cfg.safe, Dispatch: "automatic", Plan: authorize(l.user), ReviewMode: standardReview}
+	if l.cfg.strictReview || r.ReviewExisting || r.Plan != nil {
+		r.ReviewMode = strictReview
+		if strings.ContainsAny(r.Test, "\r\n") {
+			return nil, errors.New("strict review requires a single verification command")
+		}
+	}
 	if l.mention != "" {
 		r.Dispatch = "explicit"
 	}
@@ -108,14 +119,14 @@ func (l *loop) assignRequest(a assignment) (object, error) {
 			return nil, l.fault
 		}
 		l.waitingInput[r.ID] = l.user
-		l.event("request.queued", object{"request_id": r.ID, "target": r.Target, "dispatch": r.Dispatch, "offline": l.peer.Thread == ""})
-		return object{"task_id": r.ID, "state": "QUEUED", "target": r.Target, "online": l.peer.Thread != "", "next": "Tell user queued, not started. End turn now. Do not poll."}, nil
+		l.event("request.queued", object{"request_id": r.ID, "target": r.Target, "review_mode": r.ReviewMode, "dispatch": r.Dispatch, "offline": l.peer.Thread == ""})
+		return object{"task_id": r.ID, "state": "QUEUED", "target": r.Target, "review_mode": r.ReviewMode, "online": l.peer.Thread != "", "next": "Tell user queued, not started. End turn now. Do not poll."}, nil
 	}
 	if err := l.startRequest(r, l.user); err != nil {
 		return nil, err
 	}
 	l.active.id = r.ID
-	return object{"task_id": r.ID, "target": r.Target, "delivery_requested": r.Plan != nil, "state": l.current.State, "peer_status": l.peer.Status, "next": "If explicitly requested call task_wait now, otherwise end turn now for automatic delivery."}, nil
+	return object{"task_id": r.ID, "target": r.Target, "review_mode": r.ReviewMode, "delivery_requested": r.Plan != nil, "state": l.current.State, "peer_status": l.peer.Status, "next": "If explicitly requested call task_wait now, otherwise end turn now for automatic delivery."}, nil
 }
 
 func (l *loop) startRequest(r queuedTask, original string) error {
@@ -125,9 +136,14 @@ func (l *loop) startRequest(r queuedTask, original string) error {
 			return err
 		}
 	}
-	s, err := capture()
-	if err != nil {
-		return err
+	var s snapshot
+	if r.ReviewMode != standardReview || plan != nil || r.ReviewExisting {
+		r.ReviewMode = strictReview
+		var err error
+		s, err = capture()
+		if err != nil {
+			return err
+		}
 	}
 	if plan != nil && plan.Manifest != "" {
 		if _, err := plan.prepareManifest(s); err != nil || !nonempty(r.Test) {
@@ -143,13 +159,13 @@ func (l *loop) startRequest(r queuedTask, original string) error {
 	if r.Dispatch == "explicit" {
 		why = "user_mention"
 	}
-	t := &task{initial: s.stamps, Delivery: plan, assignment: r.assignment, Dispatch: r.Dispatch, ReasonCode: why, ID: r.ID, Snapshot: s.ID, Head: s.Head, Dirty: s.Files, original: original, baseline: s.ID, untracked: s.untracked}
+	t := &task{ReviewMode: r.ReviewMode, initial: s.stamps, Delivery: plan, assignment: r.assignment, Dispatch: r.Dispatch, ReasonCode: why, ID: r.ID, Snapshot: s.ID, Head: s.Head, Dirty: s.Files, original: original, baseline: s.ID, untracked: s.untracked}
 	if !l.change(t, "ASSIGNED", "master assigned task") {
 		return errors.New("task or notification still pending, check status")
 	}
 	l.publish()
 	l.deliver("work", t)
-	l.event("task.assigned", object{"target": t.Target, "base": s.ID, "peer_status": l.peer.Status, "dispatch": t.Dispatch, "reason": why, "owner": t.Target, "delivery_requested": plan != nil})
+	l.event("task.assigned", object{"target": t.Target, "base": s.ID, "review_mode": t.ReviewMode, "peer_status": l.peer.Status, "dispatch": t.Dispatch, "reason": why, "owner": t.Target, "delivery_requested": plan != nil})
 	return nil
 }
 

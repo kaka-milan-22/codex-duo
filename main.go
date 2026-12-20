@@ -25,16 +25,31 @@ const version = "v2.3.1"
 
 type config struct {
 	role, name, root, logPath, resume, peerName string
-	noAuto                                      bool
+	noAuto, strictReview                        bool
 	safe                                        bool
 	timeout                                     time.Duration
 }
 
-func (c config) policy() (string, string, string) {
+func (c config) mode() string {
 	if c.safe {
-		return "SAFE", "workspace-write", "on-request"
+		return "SAFE (workspace-write / on-request)"
 	}
-	return "YOLO", "danger-full-access", "never"
+	return "NATIVE"
+}
+
+func (c config) serverArgs() []string {
+	args := []string{"app-server", "--stdio"}
+	if c.safe {
+		args = append(args, "-c", `sandbox_mode="workspace-write"`, "-c", `approval_policy="on-request"`)
+	}
+	return args
+}
+
+func (c config) deadline() <-chan time.Time {
+	if c.timeout == 0 {
+		return nil
+	}
+	return time.After(c.timeout)
 }
 
 var validName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
@@ -67,15 +82,16 @@ func main() {
 	}
 	var cfg config
 	flag.StringVar(&cfg.name, "name", "", "unique agent name (letters, digits, _ and -)")
-	flag.BoolVar(&cfg.safe, "safe", false, "workspace-write and on-request approvals instead of YOLO")
+	flag.BoolVar(&cfg.safe, "safe", false, "enforce workspace-write and on-request instead of native Codex settings")
 	flag.BoolVar(&cfg.noAuto, "no-auto-delegate", false, "require an explicit @Worker for delegation")
+	flag.BoolVar(&cfg.strictReview, "strict-review", false, "require snapshot and verification evidence for all Master assignments")
 	flag.StringVar(&cfg.resume, "resume", "", "resume a matching Duo thread by id")
-	flag.DurationVar(&cfg.timeout, "timeout", 30*time.Minute, "turn and task inactivity timeout")
+	flag.DurationVar(&cfg.timeout, "timeout", 0, "optional turn, approval and task timeout (0 disables)")
 	flag.StringVar(&cfg.logPath, "log", "", "new JSONL file outside the working tree (default: private temp directory)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "codex-duo", version)
 		fmt.Fprintln(os.Stderr, "Usage: codex-duo master|worker --name NAME [--safe] [options] [initial prompt]  (same Git root)")
-		fmt.Fprintln(os.Stderr, "       codex-duo up [--master A] [--worker B] [--safe] [--no-auto-delegate] | attach | detach | status | down | doctor")
+		fmt.Fprintln(os.Stderr, "       codex-duo up [--master A] [--worker B] [--safe] [--strict-review] [--no-auto-delegate] | attach | detach | status | down | doctor")
 		fmt.Fprintln(os.Stderr, "       codex-duo --version | --help")
 		fmt.Fprintln(os.Stderr, "       codex-duo manifest [--initial] [--release TAG --repo OWNER/REPO]")
 		flag.PrintDefaults()
@@ -89,7 +105,7 @@ func main() {
 	}
 	cfg.role = os.Args[1]
 	flag.CommandLine.Parse(os.Args[2:])
-	if !validName.MatchString(cfg.name) || cfg.timeout <= 0 || flag.NArg() > 1 {
+	if !validName.MatchString(cfg.name) || cfg.timeout < 0 || flag.NArg() > 1 {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -177,9 +193,8 @@ func run(cfg config, prompt string) error {
 		data["event"] = name
 		_, _ = f.Write(append(encode(data), '\n'))
 	}
-	mode, sandbox, approval := cfg.policy()
-	report("start", object{"pid": os.Getpid(), "mode": mode})
-	fmt.Fprintf(os.Stderr, "codex-duo · %s @%s · %s (%s / %s) · kill -USR1 %d 取消 · %s\n", cfg.role, cfg.name, mode, sandbox, approval, os.Getpid(), logPath)
+	report("start", object{"pid": os.Getpid(), "mode": cfg.mode(), "strict_review": cfg.strictReview})
+	fmt.Fprintf(os.Stderr, "codex-duo · %s @%s · %s · kill -USR1 %d 取消 · %s\n", cfg.role, cfg.name, cfg.mode(), os.Getpid(), logPath)
 	defer fmt.Fprintln(os.Stderr, "codex-duo ·", logPath)
 	socket := dir + "/duo.sock"
 	listener, err := net.Listen("unix", socket)
@@ -225,8 +240,7 @@ func run(cfg config, prompt string) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGUSR1)
 	defer signal.Stop(stop)
-	opts := []string{"app-server", "--stdio", "-c", fmt.Sprintf("sandbox_mode=%q", sandbox), "-c", fmt.Sprintf("approval_policy=%q", approval)}
-	server := background(ctx, guardedOptions(opts)...)
+	server := background(ctx, cfg.serverArgs()...)
 	in, err := server.StdinPipe()
 	if err != nil {
 		return err

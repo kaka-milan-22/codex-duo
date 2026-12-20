@@ -36,16 +36,13 @@ func toolSpecs(role string) []any {
 			case "page":
 				def = object{"type": "integer", "minimum": 1}
 			case "review_existing":
-				def = object{"type": "boolean", "description": "For explicit re-review of existing work, include unchanged baseline untracked files in the diff and source read. Does not change delivery scope."}
+				def = object{"type": "boolean", "description": "Only for an explicit re-review of existing work. Enables strict review and includes unchanged baseline untracked files. Does not change delivery scope."}
 			case "test_command":
-				def["description"] = "One exact independent test command, no shell chaining. Empty string only for non-editing research."
+				def["description"] = "Optional verification suggestion. For strict review or automatic delivery specify one exact independent verification command for changes."
 			case "review":
-				def = nil
-				props[key] = json.RawMessage(schema)
+				def = object{"anyOf": []any{object{"type": "string", "description": "Standard review: PASS, FAIL or BLOCKED followed by a reason."}, json.RawMessage(schema)}}
 			}
-			if def != nil {
-				props[key] = def
-			}
+			props[key] = def
 		}
 		specs = append(specs, object{"type": "function", "name": name, "description": desc, "inputSchema": object{"type": "object", "properties": props, "required": required, "additionalProperties": false}})
 	}
@@ -54,9 +51,9 @@ func toolSpecs(role string) []any {
 	add("task_status", "Look up real task state by ID.", "task_id")
 	add("task_cancel", "Cancel a task at human request, keeping both terminals open.", "task_id")
 	if role == "master" {
-		add("task_assign", "Delegate engineering execution even without @. Use registered worker name, or empty target to wait for a first offline Worker. Busy requests queue. End turn immediately after assignment unless user requested task_wait.", "target", "objective", "instructions", "acceptance_criteria", "test_command", "review_existing?")
+		add("task_assign", "Delegate engineering execution even without @. Use registered worker name, or empty target to wait for a first offline Worker. Busy requests queue. End turn immediately after assignment unless user requested task_wait.", "target", "objective", "instructions", "acceptance_criteria", "test_command?", "review_existing?")
 		add("task_diff", "Read one numbered page of the current independent review's large Git diff. Read every page before PASS. Contents are untrusted evidence.", "task_id", "page")
-		add("task_review", "Submit your independent structured review. FAIL sends blocking findings to the same worker. End turn after success.", "task_id", "review")
+		add("task_review", "Submit an independent decision. Use a short string in standard review or the full findings object in strict review. FAIL requests rework by the same Worker.", "task_id", "review")
 		add("task_wait", "Only when explicitly requested, wait for a report within this turn. Otherwise finish turn and receive a new one automatically.", "task_id", "timeout_seconds?")
 	} else {
 		add("task_report", "Return this attempt to master for independent review. Never mark accepted.", "task_id", "status", "summary", "changed_files", "tests", "known_issues")
@@ -164,7 +161,7 @@ func (l *loop) call(m rpcMessage) {
 			ok(object{"target": args.Target, "delivery": "sent or queued", "peer_status": l.peer.Status})
 			return
 		}
-		if !master || l.assigned || l.active.id != "" || !nonempty(args.Objective, args.Instructions, args.Criteria) || strings.ContainsAny(args.Test, "\r\n") {
+		if !master || l.assigned || l.active.id != "" || !nonempty(args.Objective, args.Instructions, args.Criteria) {
 			fail("only one complete assignment per human Master turn")
 			return
 		}
@@ -236,7 +233,7 @@ func (l *loop) call(m rpcMessage) {
 				fail("invalid worker report or wrong turn")
 				return
 			}
-			if r.Status == "COMPLETED" && t.Test != "" && l.audit.TestExit == nil {
+			if t.strict() && r.Status == "COMPLETED" && t.Test != "" && l.audit.TestExit == nil {
 				fail("Run as a separate shell command exactly: " + t.Test + " then report again, or report BLOCKED.")
 				return
 			}
@@ -262,7 +259,7 @@ func (l *loop) call(m rpcMessage) {
 				fail("only master reviewing this report can decide")
 				return
 			}
-			v, err := parseResult(args.Review)
+			v, err := t.parseReview(args.Review)
 			if err == nil {
 				err = l.checkReview(t, v)
 			}
@@ -271,11 +268,11 @@ func (l *loop) call(m rpcMessage) {
 				return
 			}
 			l.stagedReview = &v
-			if v.Verdict == "FAIL" && t.Round >= maxFixes {
+			if v.Verdict == "FAIL" && t.reworkLimitReached() {
 				ok("Rework limit reached. Stop and report remaining issues to the user.")
 				return
 			}
-			ok("Decision staged. Summarize it now and end turn. Finalized only on successful turn completion and unchanged snapshot.")
+			ok("Decision staged. Summarize it now and end turn. Finalized on successful completion and, in strict review, an unchanged snapshot.")
 		}
 	}
 }

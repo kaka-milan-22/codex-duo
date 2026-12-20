@@ -38,7 +38,13 @@ var safeName = regexp.MustCompile(`^[a-zA-Z0-9_./@+-]+$`)
 var secretName = regexp.MustCompile(`(?i)^([.]env([.].*|rc)?|.*[.](key|pem|p12|pfx|kdbx)|kubeconfig.*|terraform[.]tfstate.*|secrets[.]ya?ml|[.](netrc|npmrc|pypirc|git-credentials))$`)
 
 func allowed(name string) bool {
-	if !safeName.MatchString(name) || filepath.IsAbs(name) || filepath.Clean(name) != name {
+	return safeName.MatchString(name) && reportablePath(name)
+}
+
+// A path in a JSON report is data. Only strict review also needs the
+// narrower character set for paths embedded in verification commands.
+func reportablePath(name string) bool {
+	if filepath.IsAbs(name) || filepath.Clean(name) != name || strings.ContainsAny(name, "\x00\r\n") {
 		return false
 	}
 	for _, s := range strings.Split(name, "/") {

@@ -211,6 +211,7 @@ func TestRejectedReportFallback(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			tempRepo(t)
 			a, b := pair(t)
+			a.cfg.strictReview = true
 			assign(t, a)
 			a.completed("completed")
 			relay(a, b)
@@ -260,6 +261,7 @@ func TestTerminalNotifications(t *testing.T) {
 			a, b := pair(t)
 			var warnings []string
 			a.ui = func(msg []byte) { warnings = append(warnings, string(msg)) }
+			a.cfg.strictReview = true
 			assign(t, a)
 			a.completed("completed")
 			if state == "PASS" || state == "STALE" {
@@ -315,6 +317,7 @@ func TestPriorTaskSnapshot(t *testing.T) {
 			} else {
 				tempRepo(t)
 				a, b = pair(t)
+				a.cfg.strictReview = true
 				assign(t, a)
 				a.completed("completed")
 				deliverAttempt(t, a, b, 0)
@@ -408,6 +411,7 @@ func TestRetriedTestEvidence(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			tempRepo(t)
 			a, b := pair(t)
+			a.cfg.strictReview = true
 			assign(t, a)
 			a.completed("completed")
 			relay(a, b)
@@ -496,6 +500,7 @@ func TestRetriedTestEvidence(t *testing.T) {
 func TestNotificationRetryAndMissingEvidence(t *testing.T) {
 	tempRepo(t)
 	a, b := pair(t)
+	a.cfg.strictReview = true
 	assign(t, a)
 	a.completed("completed")
 	relay(a, b)
@@ -677,7 +682,7 @@ func TestOldTurnCannotAcknowledgeOrCancel(t *testing.T) {
 func TestMixedProtocolFailsClosed(t *testing.T) {
 	a, b := pair(t)
 	old := b.registry["B"]
-	old.Version = 0
+	old.Version = 22
 	a.receive(delivery{a.conn, packet{Kind: "hello", From: old.Thread, Body: encode(old)}})
 	if a.resolve("B") == nil || a.registry["B"].Status != "FAILED" {
 		t.Fatal("accepted incompatible protocol")
