@@ -1,18 +1,20 @@
 # Codex Duo 验收报告
 
-## 当前源码 · 按需严格审核
+## v2.3.2 · 按需严格审核
 
 2026-12-20（UTC+8），darwin/arm64，Go 1.27.4，Codex CLI 0.179.0。
 
 | 验证 | 结果 |
 | --- | --- |
-| `DUO_LIVE_GIT=1 go test -race -count=1 ./...` | 通过。包括普通验收、显式严格审核、自动交付、排队恢复、原生权限透传和无定时器时的取消 |
+| `DUO_LIVE_GIT=1 go test -count=1 -v ./...` | 顶层 78 PASS，0 FAIL，0 SKIP |
+| `DUO_LIVE_GIT=1 GORACE=atexit_sleep_ms=0 go test -race -count=1 -v ./...` | 顶层 78 PASS，0 FAIL，0 SKIP。覆盖普通验收、显式严格审核、自动交付、排队恢复、原生权限透传和无定时器时的取消 |
 | `go vet ./...`、`go mod verify`、`gofmt -l *.go` | 通过，格式检查无输出 |
 | `bash testdata/managed.sh` | 真实 tmux 和 Codex TUI 完成双端启动、复用、模式冲突、重启和失败清理验证 |
+| macOS Apple Silicon 发布包 | 解压后核对 Binary、LICENSE 和第三方声明。ad hoc 签名、SHA256SUMS、Release Manifest、`--version` 和 `doctor` 均通过。详见 [Release Notes](RELEASE_NOTES_v2.3.2.md) |
 
 原生 Git 测试使用临时 HOME、CODEX_HOME 和本地 bare repo。两种启动方式下均无全局 Duo Git Hooks。允许写入的原生配置下成功执行 commit、branch、tag 和本地 push。普通任务覆盖超限二进制文件、中文与空格路径、symlink、HEAD 变更和超过三次返工。普通 PASS 无法追加自动交付。严格路径继续覆盖证据缺失、Diff 漏页、Snapshot 漂移、提交篡改和失败后禁止重复推送。
 
-任务对话通过本地测试驱动模拟。没有运行真实模型端到端任务或向外部仓库发布。以下结果仅对应历史版本。
+任务对话通过本地测试驱动模拟。回归测试未运行真实模型端到端任务，Git push 使用本地 bare repo，GitHub Release 流程使用离线响应。以下结果仅对应历史版本。
 
 ## v2.3.1
 

@@ -1,10 +1,10 @@
-# Codex Duo
+# Codex Duo v2.3.2
 
 在同一个 Git worktree 中，用两个独立的原生 Codex TUI 完成开发和审核。你只需向 Master 描述需求。Master 负责规划和独立验收，Worker 负责实现、测试和返工。**v2.3 默认启用自动派单，无需输入 `@Worker`。**
 
-**当前源码**默认沿用 Codex 权限，按需开启严格审核。下面的 v2.3.1 下载包仍默认 YOLO 并强制 Snapshot。要使用新行为，请[从源码构建](#从源码构建)并重启两端，创建新 Thread 以注册新版工具。
+**v2.3.2** 默认沿用 Codex 权限和审批设置。普通任务由 Master 自主选择验证方式，需要严格审核时加 `--strict-review`。升级后请用同一版本重启两端，并创建新 Thread。
 
-[下载 macOS Apple Silicon v2.3.1](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.1/codex-duo-v2.3.1-darwin-arm64.tar.gz) · [校验文件](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.1/SHA256SUMS) · [Release Notes](RELEASE_NOTES_v2.3.1.md) · [验收报告](TEST_REPORT.md)
+[下载 macOS Apple Silicon v2.3.2](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.2/codex-duo-v2.3.2-darwin-arm64.tar.gz) · [校验文件](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.2/SHA256SUMS) · [Release Notes](RELEASE_NOTES_v2.3.2.md) · [验收报告](TEST_REPORT.md)
 
 ## 常用命令
 
@@ -41,9 +41,9 @@
 
 ```bash
 (
-  base=https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.1
-  archive=codex-duo-v2.3.1-darwin-arm64.tar.gz
-  dest="$HOME/.local/share/codex-duo/v2.3.1"
+  base=https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.2
+  archive=codex-duo-v2.3.2-darwin-arm64.tar.gz
+  dest="$HOME/.local/share/codex-duo/v2.3.2"
   tmp=$(mktemp -d) &&
   cd "$tmp" &&
   curl -fLO "$base/$archive" &&
@@ -52,12 +52,12 @@
   mkdir -p "$dest" &&
   tar -xzf "$archive" -C "$dest"
 ) &&
-export PATH="$HOME/.local/share/codex-duo/v2.3.1:$PATH" &&
+export PATH="$HOME/.local/share/codex-duo/v2.3.2:$PATH" &&
 codex-duo --version &&
 codex-duo doctor
 ```
 
-归档 SHA-256 为 `f4aa12f5d1665dc88331de0a9e162e0862da136a78ceb923a457577005f7ae03`。Binary 使用 ad hoc 签名，未经 Apple 公证。要在新 Shell 中使用此版本，可将上面的 `export PATH=…` 单独写入自己的 Shell 配置。
+归档 SHA-256 为 `9e4b207b9edc0dfb66fbcbc4f00e60f0bee76f54b938f6952956694ba9eeb1ee`。Binary 使用 ad hoc 签名，未经 Apple 公证。要在新 Shell 中使用此版本，可将上面的 `export PATH=…` 单独写入自己的 Shell 配置。
 
 ### 从源码构建
 
@@ -100,7 +100,7 @@ codex-duo up --master Kaka --worker Dev
 
 ## 启动与恢复
 
-**从 v2.2 升级**　安装新 Binary 会保留正在运行的进程。`attach` 只恢复原进程。用 `codex-duo status` 确认任务和交付已结束、队列为空、`pending=0` 后，在原项目执行 `codex-duo down`，再以原名称和权限运行 `codex-duo up`。手动启动的两端应自行退出后使用相同版本重开。v2.2 的 Thread 没有新版角色记录，请新建 Thread。
+**升级到 v2.3.2**　两端通信协议升级到 23，不能和旧版配对。先用 `codex-duo status` 确认任务和交付已结束、队列为空且 `pending=0`，再在原项目执行 `codex-duo down`。确认 `codex-duo --version` 为 v2.3.2 后，按原名称执行 `codex-duo up`。手动模式请重启两端并创建新 Thread，以注册新版工具。`attach` 只会连接已有进程。
 
 默认名称为 A、B。手动模式在 Git 根目录的两个终端分别运行 `codex-duo master --name A --safe` 和 `codex-duo worker --name B --safe`。
 
@@ -136,14 +136,14 @@ iTerm2 显示两个原生 Tab，关闭可能删除 Window。标题适配依赖 i
 首发清单和 GitHub Release 要求 Git 明确配置公开 handle 及匹配的 GitHub noreply，author 与 committer 须一致。清单绑定固定消息和身份摘要 `public_identity_sha256`，即 `name <email>` 无换行的 SHA-256。为空仅供检查，身份变更须重新生成、授权和审核。额外 Commit 头部（含签名）会阻止自动交付。
 
 ```bash
-codex-duo manifest --initial --release v2.3.1 --repo OWNER/REPO
+codex-duo manifest --initial --release v2.3.2 --repo OWNER/REPO
 ```
 
-在根目录将输出保存到项目外私有文件。核对路径、mode 和 SHA-256，用 `shasum -a 256` 对含末尾换行的文件计算摘要。首发要求无 refs、空 index、完整源码只读复验。带资产发布需匹配的 github.com origin、gh 写权限、`RELEASE_NOTES_v2.3.1.md` 和 `dist/v2.3.1/` 下的归档及 SHA256SUMS。确认后替换占位符，在新任务末尾写两行。
+在根目录将输出保存到项目外私有文件。核对路径、mode 和 SHA-256，用 `shasum -a 256` 对含末尾换行的文件计算摘要。首发要求无 refs、空 index、完整源码只读复验。带资产发布需匹配的 github.com origin、gh 写权限、`RELEASE_NOTES_v2.3.2.md` 和 `dist/v2.3.2/` 下的归档及 SHA256SUMS。确认后替换占位符，在新任务末尾写两行。
 
 ```text
 首发发布清单：OWNER/REPO SHA256
-交付：commit push tag v2.3.1 release
+交付：commit push tag v2.3.2 release
 ```
 
 仅首发用 `manifest --initial`、`首发清单：SHA256` 和 `交付：commit`。常规带资产发布去掉 `--initial`，用 `发布清单：OWNER/REPO SHA256`。失败不自动重推。
