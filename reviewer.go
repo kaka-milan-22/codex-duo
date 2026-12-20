@@ -325,6 +325,9 @@ func (l *loop) checkReview(t *task, v verdict) error {
 	if a == nil || t.Report == nil {
 		return errors.New("missing review context")
 	}
+	if v.Verdict == "PASS" && len(l.edits) > 0 {
+		return errors.New("reviewer modified files; independent review required")
+	}
 	if !a.Read {
 		return errors.New("missing independent read, run separately and verbatim: " + l.audit.read)
 	}

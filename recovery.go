@@ -88,6 +88,11 @@ func (l *loop) reconcile() {
 		l.storeError(err)
 		return
 	}
+	if l.cfg.role == "master" && (c.Task.ID == "" || terminal(c.Task.State) && c.Notified != "" && c.latest().Ack != "") && !l.busy() && l.current == nil {
+		if l.promote(c.Task.ID) {
+			return
+		}
+	}
 	if c.Task.ID == "" || !l.owns(&c) {
 		return
 	}
@@ -123,6 +128,9 @@ func (l *loop) reconcile() {
 		return
 	}
 	if terminal(t.State) {
+		if !master && changed {
+			l.drain()
+		}
 		if c.Notified == "" {
 			l.pendingEvents++
 			if master {
@@ -133,6 +141,13 @@ func (l *loop) reconcile() {
 	}
 	if master {
 		if !alive(c.WorkerPID) || l.peer.Name == t.Target && l.peer.Thread != "" && l.peer.Thread != c.WorkerThread {
+			if unclaimed(t) {
+				l.taskDeadline = nil
+				if l.conn != nil && l.peer.Name == t.Target && l.peer.Thread != "" && !alive(c.WorkerPID) {
+					l.bindUnclaimed(c)
+				}
+				return
+			}
 			l.end("INTERRUPTED", fmt.Sprintf("worker process exited or thread changed; %d observed commands, check partial effects before retry", len(c.Commands)))
 			return
 		}
@@ -195,6 +210,9 @@ func (l *loop) lostProcess(why string) {
 		return
 	}
 	t := l.current
+	if unclaimed(t) {
+		return
+	}
 	// A Worker finishing while its Master is offline must still publish.
 	if l.cfg.role == "master" && t.State != "REVIEWING" && !(t.State == "WAITING" && l.active.kind == "review") {
 		return
@@ -203,6 +221,10 @@ func (l *loop) lostProcess(why string) {
 }
 func (l *loop) expireTask() {
 	if l.current == nil {
+		return
+	}
+	if unclaimed(l.current) && l.peer.Thread == "" {
+		l.taskDeadline = nil
 		return
 	}
 	if l.cfg.role == "worker" && l.current.State == "REVIEW_PENDING" && l.peer.Thread == "" {

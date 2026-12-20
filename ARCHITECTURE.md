@@ -1,4 +1,18 @@
-# Codex Duo v2.2.0 架构
+# Codex Duo v2.3.0 架构
+
+## Role Protocol v1
+
+`role.go` 是职责模板和身份的唯一来源。Agent ID 由 Project ID、启动角色和名称组成。Registry 的传输版本仍为 22，额外协商角色版本，拒绝混用旧端。托管模式启动时已知同伴名称，手动模式可先离线。每次 Turn 从当前 Registry 读取状态，启动时的成员快照不决定路由。
+
+核对 [Codex app-server 协议](https://developers.openai.com/codex/app-server/) 和 0.179.0 本机 `codex app-server generate-json-schema --experimental`。非 ephemeral `thread/start` 在已有 `developerInstructions` 之后追加 Duo 的应用角色说明和身份，按角色注册 Dynamic Tools。`thread/resume` 只对私有目录中有同项目、同名、同角色、同权限记录的 ID 重注入职责，复用 Codex 持久化的 Tools。恢复响应再核对 Thread、cwd 和权限。禁止用 path 或 history 替换协作来源。恢复时更新序列起点，防止消息和任务 ID 与旧进程冲突。`turn/start` 仅在 `additionalContext` 补实时成员、当前任务和路由提示。用户的 AGENTS.md 和全局配置保持原样。
+
+Master 在普通 Turn 理解需求，直接回答咨询或调用 `task_assign`，没有额外分类请求。Runtime 校验角色、原始 @目标、自动派单开关、任务边界和一次派单限制。派单后拒绝同 Turn 的状态轮询。检测到 Master 在可派单时使用 fileChange 会提醒并阻止该 Turn 再转派。审核中的 fileChange 阻止 PASS，Snapshot 仍须匹配。提醒不拦截任意 Shell 写入，尤其 YOLO 下应信任两个会话及本机环境。
+
+## 排队和恢复
+
+`dispatch.go` 在原有单活动任务之外维护最多 64 个尚未开始的请求。仅持 Master 锁的进程写入私有 `waiting.json`，记录任务边界、目标、授权和模式。原始用户文本只驻留内存，重启后依赖结构化任务说明和验收条件。离线或上一任务未结束时返回 QUEUED 和 ID，支持查询和取消，不声称已启动。命名任务不改投，未命名的首次离线请求等待第一个符合条件的 Worker。等前一任务终态通知确认且 Worker 空闲后才捕获新基线。绑定 Manifest 的发布需要立即核对，不能延迟入队。
+
+先将 ASSIGNED 写入原 journal，再移除队头。若此时崩溃，对照当前任务 ID 去重。首次 ASSIGNED 或 QUEUED 尚未领取且原 PID 已退出时，允许同名 Worker 经 journal 锁核对后接续。STARTING 及以后不重放，返工仍绑定原 Worker。Worker 手动 Turn 在任务期间延后，不能用 steer 混入执行或审核 Turn。原生中断和审批继续有效。
 
 ## 进程与身份
 

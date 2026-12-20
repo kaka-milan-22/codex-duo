@@ -17,7 +17,7 @@ func (l *loop) publish() {
 	case l.busy():
 		state = "BUSY"
 	}
-	a := agent{Version: 22, Name: l.cfg.name, Role: l.cfg.role, Root: l.cfg.root, Thread: l.thread, PID: os.Getpid(), Status: state, Safe: l.cfg.safe, Last: l.registry[l.cfg.name].Last}
+	a := agent{Version: 22, RoleVersion: roleVersion, NoAuto: l.cfg.noAuto, Name: l.cfg.name, Role: l.cfg.role, Root: l.cfg.root, Thread: l.thread, PID: os.Getpid(), Status: state, Safe: l.cfg.safe, Last: l.registry[l.cfg.name].Last}
 	if l.current != nil {
 		a.Current = &l.current.ID
 	}
@@ -98,6 +98,7 @@ func (l *loop) offline(state string) {
 	}
 	old.Status, old.Current = state, nil
 	l.registry[old.Name] = old
+	l.lastPeerName = old.Name
 	l.event("peer.offline", object{"peer": old.Name, "state": state})
 	l.notice("@" + old.Name + " " + state)
 	l.reconcile()
@@ -126,7 +127,7 @@ func (l *loop) receive(d delivery) {
 		if l.peer.Thread != "" && (a.Name != l.peer.Name || a.Thread != l.peer.Thread) {
 			l.offline("OFFLINE")
 		}
-		if a.Version != 22 {
+		if a.Version != 22 || a.RoleVersion != roleVersion {
 			if l.registry[a.Name].Status != "FAILED" {
 				l.notice("Duo 协议版本不一致，完成原任务后使用相同版本重新启动双方")
 			}
@@ -239,7 +240,7 @@ func (l *loop) drain() {
 	if l.busy() || l.thread == "" {
 		return
 	}
-	if len(l.human) > 0 {
+	if len(l.human) > 0 && !l.holdManual() {
 		b := l.human[0]
 		l.human = l.human[1:]
 		l.fromUI(b)
@@ -266,7 +267,7 @@ func (l *loop) drain() {
 			continue
 		}
 		l.begin(j)
-		ctx := l.instructions()
+		ctx := l.turnContext(j.kind)
 		text := j.text
 		var err error
 		switch j.kind {

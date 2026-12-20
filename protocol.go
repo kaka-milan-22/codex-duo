@@ -12,12 +12,13 @@ type rpcMessage struct {
 	ID     json.RawMessage
 	Method string
 	Params struct {
-		ThreadID, TurnID, Tool string
-		Ephemeral              bool
-		Arguments              json.RawMessage
-		Input                  []struct{ Type, Text string }
-		Turn                   struct{ ID, Status string }
-		Item                   reviewItem
+		ThreadID, TurnID, Tool, Path string
+		History                      json.RawMessage
+		Ephemeral                    bool
+		Arguments                    json.RawMessage
+		Input                        []struct{ Type, Text string }
+		Turn                         struct{ ID, Status string }
+		Item                         reviewItem
 	}
 	Result struct {
 		ExitCode *int
@@ -81,20 +82,16 @@ func (l *loop) fromUI(b []byte) {
 	switch m.Method {
 	case "thread/start":
 		if !p.Ephemeral {
-			l.detach()
-			l.bind = id
-			b = modify(b, func(p object) {
-				_, sandbox, approval := l.cfg.policy()
-				delete(p, "permissions")
-				p["sandbox"], p["approvalPolicy"] = sandbox, approval
-				tools, _ := p["dynamicTools"].([]any)
-				p["dynamicTools"] = append(tools, toolSpecs(l.cfg.role)...)
-			})
+			b = l.configureThread(b, id, "")
 		}
 	case "thread/resume", "thread/fork":
-		l.event("thread.external", object{"method": m.Method})
-		l.detach()
-		l.notice("恢复或分叉的外部 Thread 不参与协作，使用 /new 重新加入")
+		if m.Method == "thread/resume" && p.Path == "" && (len(p.History) == 0 || string(p.History) == "null") && l.cfg.ownsThread(p.ThreadID) {
+			b = l.configureThread(b, id, p.ThreadID)
+		} else {
+			l.event("thread.external", object{"method": m.Method})
+			l.detach()
+			l.notice("外部或不匹配的 Thread 不参与协作，使用 /new 重新加入")
+		}
 	case "thread/settings/update":
 		if l.thread != "" && p.ThreadID == l.thread {
 			b = modify(b, func(p object) {
@@ -106,7 +103,7 @@ func (l *loop) fromUI(b []byte) {
 		}
 	case "turn/start":
 		if l.thread != "" && p.ThreadID == l.thread {
-			if l.busy() {
+			if l.busy() || l.holdManual() {
 				l.human = append(l.human, b)
 				l.event("user.queued", nil)
 				return
@@ -122,12 +119,13 @@ func (l *loop) fromUI(b []byte) {
 			l.user = input.String()
 			l.mention = mention(l.user)
 			l.pending = id
-			ctx := l.instructions()
+			l.event("request.routing", object{"mention": l.mention, "auto_delegate": !l.cfg.noAuto, "peer": l.peerState(), "extended_delivery": granted})
+			ctx := l.turnContext("human")
 			if granted {
 				ctx += "\nDelivery authorization is recorded for the approved snapshot. Only acknowledge it, do not run commands. Duo will report actual delivery results separately."
 			}
 			if n := l.mention; n != "" {
-				if err := l.resolve(n); err != nil {
+				if err := l.resolve(n); err != nil && !(l.cfg.role == "master" && l.knownWorker(n)) {
 					l.notice(err.Error())
 					ctx += "\nTell user: " + err.Error() + ". Do not delegate or do it yourself."
 				} else if l.cfg.role == "master" {
@@ -161,6 +159,10 @@ func (l *loop) fromUI(b []byte) {
 			}
 		}
 	case "turn/steer":
+		if l.thread != "" && p.ThreadID == l.thread && (l.active.kind == "work" || l.active.kind == "review") {
+			l.ui(encode(object{"id": m.ID, "error": object{"code": -32000, "message": "Duo task active. Interrupt to change scope, or queue a separate message."}}))
+			return
+		}
 		if l.thread != "" && p.ThreadID == l.thread && l.active.id != "" {
 			l.stagedReview, l.stagedReport = nil, nil
 			l.event("user.steer", nil)
@@ -199,7 +201,8 @@ func (l *loop) fromServer(b []byte) {
 			return
 		}
 		if id == l.bind {
-			l.bind = ""
+			resume := l.resuming
+			l.bind, l.resuming = "", ""
 			t := m.Result.Thread
 			root, _ := filepath.EvalSymlinks(t.Cwd)
 			_, _, approval := l.cfg.policy()
@@ -207,8 +210,9 @@ func (l *loop) fromServer(b []byte) {
 			if l.cfg.safe {
 				expected = "workspaceWrite"
 			}
-			if !t.Ephemeral && t.ID != "" && root == l.cfg.root && root != "" && m.Result.Sandbox.Type == expected && m.Result.ApprovalPolicy == approval {
+			if (resume == "" || resume == t.ID) && !t.Ephemeral && t.ID != "" && root == l.cfg.root && root != "" && m.Result.Sandbox.Type == expected && m.Result.ApprovalPolicy == approval {
 				l.thread = t.ID
+				l.boundRole(resume != "")
 				l.event("thread.bound", object{"sandbox": expected, "approval": approval})
 				l.publish()
 			} else {
@@ -252,7 +256,28 @@ func (l *loop) fromServer(b []byte) {
 		return
 	}
 	switch m.Method {
-	case "item/completed":
+	case "item/started", "item/completed":
+		if p.TurnID != "" && p.TurnID == l.turn && !l.canceled {
+			if p.Item.Type == "fileChange" && l.cfg.role == "master" && !l.reminded && !l.cfg.noAuto && l.active.kind == "human" && l.peer.Thread != "" {
+				l.reminded = true
+				l.event("role.edit_reminder", object{"peer": l.peer.Name})
+				l.notice("Master 正在编辑，请确认已明确接管。通常应由 @" + l.peer.Name + " 实现，Master 独立验收")
+			}
+			if m.Method == "item/completed" && p.Item.Type == "fileChange" {
+				for _, f := range p.Item.Changes {
+					name := f.Path
+					if filepath.IsAbs(name) {
+						name, _ = filepath.Rel(l.cfg.root, name)
+					}
+					if allowed(name) {
+						l.event("file.change", object{"file": name, "status": p.Item.Status, "origin": l.active.kind})
+					}
+				}
+			}
+		}
+		if m.Method == "item/started" {
+			return
+		}
 		if l.audit != nil && l.turn != "" && l.turn == p.TurnID && !l.canceled {
 			l.audit.record(p.Item)
 			if p.Item.Type == "fileChange" && p.Item.Status == "completed" {

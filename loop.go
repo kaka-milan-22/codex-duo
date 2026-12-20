@@ -13,16 +13,18 @@ type object = map[string]any
 const maxFixes = 3
 
 type agent struct {
-	Version int     `json:"protocol_version"`
-	Name    string  `json:"name"`
-	Role    string  `json:"role"`
-	Thread  string  `json:"thread_id"`
-	PID     int     `json:"pid"`
-	Status  string  `json:"status"`
-	Root    string  `json:"working_directory"`
-	Current *string `json:"current_task_id"`
-	Last    string  `json:"last_result,omitempty"`
-	Safe    bool    `json:"safe"`
+	Version     int     `json:"protocol_version"`
+	RoleVersion int     `json:"role_version"`
+	NoAuto      bool    `json:"no_auto_delegate,omitempty"`
+	Name        string  `json:"name"`
+	Role        string  `json:"role"`
+	Thread      string  `json:"thread_id"`
+	PID         int     `json:"pid"`
+	Status      string  `json:"status"`
+	Root        string  `json:"working_directory"`
+	Current     *string `json:"current_task_id"`
+	Last        string  `json:"last_result,omitempty"`
+	Safe        bool    `json:"safe"`
 }
 
 type assignment struct {
@@ -59,7 +61,9 @@ type report struct {
 	Exit     *int          `json:"observed_test_exit,omitempty"`
 }
 type task struct {
-	Recheck           int `json:"recheck,omitempty"`
+	Dispatch          string `json:"dispatch,omitempty"`
+	ReasonCode        string `json:"dispatch_reason,omitempty"`
+	Recheck           int    `json:"recheck,omitempty"`
 	initial, approved map[string]fileStamp
 	Delivery          *deliveryPlan `json:"delivery,omitempty"`
 	assignment
@@ -89,12 +93,14 @@ type job struct {
 
 // All state transitions run on the local TUI bridge goroutine.
 type loop struct {
-	starts       map[string]bool
-	edits        []string
-	shipping     string
-	releaseDir   string
-	shipDeadline <-chan time.Time
-	lastDelivery string
+	resuming, queueWarning, lastPeerName string
+	reminded, assigned                   bool
+	starts                               map[string]bool
+	edits                                []string
+	shipping                             string
+	releaseDir                           string
+	shipDeadline                         <-chan time.Time
+	lastDelivery                         string
 
 	journal          journal
 	latest           *task
@@ -123,6 +129,7 @@ type loop struct {
 	peer                                              agent
 	registry                                          map[string]agent
 	tasks                                             map[string]*task
+	waitingInput                                      map[string]string
 	current                                           *task
 	queue                                             []job
 	human                                             [][]byte
@@ -141,6 +148,7 @@ func (l *loop) init() {
 	l.pastTurns = map[string]bool{}
 	l.registry = map[string]agent{}
 	l.tasks = map[string]*task{}
+	l.waitingInput = map[string]string{}
 	l.seen = map[string]bool{}
 	l.unacked = map[string]pendingPacket{}
 	l.publish()
@@ -172,6 +180,7 @@ func (l *loop) busy() bool { return l.shipping != "" || l.starting || l.turn != 
 
 func (l *loop) begin(j job) {
 	l.active = j
+	l.reminded, l.assigned = false, false
 	l.starts = map[string]bool{}
 	l.finalAnswer, l.commands, l.edits = "", nil, nil
 	l.reportRejected = false

@@ -40,7 +40,7 @@ func entry(path string, stamp fileStamp) manifestFile {
 
 // This opt-in profile accepts source and distribution documents only. In
 // particular, generated code in captured test runs must not become source.
-var reusableDriver = regexp.MustCompile(`^testdata/((acceptance|managed|live)\.sh|(check|terminal)\.py|v2\.2/(check\.py|reproduce\.sh|shim/(codex\.sh|filter\.py)))$`)
+var reusableDriver = regexp.MustCompile(`^testdata/((acceptance|managed|live)\.sh|(check|terminal)\.py|v2\.3/(live|check)\.py|v2\.2/(check\.py|reproduce\.sh|shim/(codex\.sh|filter\.py)))$`)
 var excludedSource = regexp.MustCompile(`(?i)(^|[/_.-])(dist|logs?|build|vendor|node_modules|target|bin|tmp|evidence|private|sessions?|registry|database|coverage|runs?|output|artifacts?|credentials?|secrets?|tokens?|passwords?|keys?|kubeconfig.*|terraform.tfstate.*)([/_.-]|$)|[.](db|sqlite|log|jsonl|out|test|trace|bak|tmp|tar|gz)[.]`)
 
 func initialSource(name string) bool {

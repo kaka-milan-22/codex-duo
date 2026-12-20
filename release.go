@@ -17,7 +17,7 @@ import (
 
 // One explicit packaging profile. Never derive local paths from user input.
 const (
-	notesName   = "RELEASE_NOTES_v2.2.md"
+	notesName   = "RELEASE_NOTES_v2.3.md"
 	archiveName = "codex-duo-" + version + "-darwin-arm64.tar.gz"
 	archivePath = "dist/" + version + "/" + archiveName
 	sumsPath    = "dist/" + version + "/SHA256SUMS"

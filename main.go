@@ -21,12 +21,13 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const version = "v2.2.0"
+const version = "v2.3.0"
 
 type config struct {
-	role, name, root, logPath string
-	safe                      bool
-	timeout                   time.Duration
+	role, name, root, logPath, resume, peerName string
+	noAuto                                      bool
+	safe                                        bool
+	timeout                                     time.Duration
 }
 
 func (c config) policy() (string, string, string) {
@@ -67,12 +68,14 @@ func main() {
 	var cfg config
 	flag.StringVar(&cfg.name, "name", "", "unique agent name (letters, digits, _ and -)")
 	flag.BoolVar(&cfg.safe, "safe", false, "workspace-write and on-request approvals instead of YOLO")
+	flag.BoolVar(&cfg.noAuto, "no-auto-delegate", false, "require an explicit @Worker for delegation")
+	flag.StringVar(&cfg.resume, "resume", "", "resume a matching Duo thread by id")
 	flag.DurationVar(&cfg.timeout, "timeout", 30*time.Minute, "turn and task inactivity timeout")
 	flag.StringVar(&cfg.logPath, "log", "", "new JSONL file outside the working tree (default: private temp directory)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "codex-duo", version)
 		fmt.Fprintln(os.Stderr, "Usage: codex-duo master|worker --name NAME [--safe] [options] [initial prompt]  (same Git root)")
-		fmt.Fprintln(os.Stderr, "       codex-duo up [--master A] [--worker B] [--safe] | attach | detach | status | down | doctor")
+		fmt.Fprintln(os.Stderr, "       codex-duo up [--master A] [--worker B] [--safe] [--no-auto-delegate] | attach | detach | status | down | doctor")
 		fmt.Fprintln(os.Stderr, "       codex-duo --version | --help")
 		fmt.Fprintln(os.Stderr, "       codex-duo manifest [--initial] [--release TAG --repo OWNER/REPO]")
 		flag.PrintDefaults()
@@ -111,6 +114,16 @@ func run(cfg config, prompt string) error {
 	cfg.root, err = filepath.EvalSymlinks(wd)
 	if err != nil {
 		return err
+	}
+	if os.Getenv("CODEX_DUO_RUN") != "" {
+		cfg.peerName = os.Getenv("CODEX_DUO_PEER")
+	}
+	os.Unsetenv("CODEX_DUO_PEER")
+	if !validName.MatchString(cfg.peerName) {
+		cfg.peerName = ""
+	}
+	if cfg.resume != "" && !cfg.ownsThread(cfg.resume) {
+		return errors.New("resume requires a Duo thread of this project, name, role and permission mode")
 	}
 	peer, err := openLink(cfg)
 	if err != nil {
@@ -232,6 +245,9 @@ func run(cfg config, prompt string) error {
 		report("app.exit", object{"status": server.ProcessState.String()})
 	}()
 	args := []string{"--remote", "unix://" + socket}
+	if cfg.resume != "" {
+		args = []string{"resume", "--remote", "unix://" + socket, cfg.resume}
+	}
 	if prompt != "" {
 		args = append(args, "--", prompt)
 	}

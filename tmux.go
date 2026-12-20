@@ -31,7 +31,7 @@ func (p pane) title() string {
 
 type session struct {
 	Root, Dir, ID, Server string
-	Safe                  bool
+	Safe, NoAuto          bool
 	Panes                 []pane
 }
 
@@ -70,10 +70,11 @@ func integrationCommand(cmd string) bool {
 func integration(action string, args []string) error {
 	f := flag.NewFlagSet("codex-duo "+action, flag.ContinueOnError)
 	var master, worker string
-	var safe bool
+	var safe, noAuto bool
 	if action == "up" {
 		f.StringVar(&master, "master", "A", "Master name")
 		f.StringVar(&worker, "worker", "B", "Worker name")
+		f.BoolVar(&noAuto, "no-auto-delegate", false, "require explicit @Worker")
 		f.BoolVar(&safe, "safe", false, "use workspace-write/on-request for both agents (default YOLO)")
 	}
 	if err := f.Parse(args); err != nil {
@@ -126,7 +127,7 @@ func integration(action string, args []string) error {
 			}
 			return nil
 		}
-		s.Safe = safe
+		s.Safe, s.NoAuto = safe, noAuto
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 		err = s.create(ctx, master, worker)
 		cancel()
@@ -141,6 +142,8 @@ func integration(action string, args []string) error {
 				conflict = conflict || s.Panes[0].Name != master
 			case "worker":
 				conflict = conflict || s.Panes[1].Name != worker
+			case "no-auto-delegate":
+				conflict = conflict || noAuto != s.NoAuto
 			case "safe":
 				conflict = conflict || safe != s.Safe
 			}
@@ -180,6 +183,8 @@ func integration(action string, args []string) error {
 		fmt.Println("UI · attached")
 	}
 	if action == "status" {
+		v, _ := s.state(s.Panes[0])
+		showRole(s.Panes[0].Name, s.NoAuto, root, v.Agent.RoleVersion)
 		if err = printLifecycle(root); err != nil {
 			return err
 		}
@@ -221,7 +226,7 @@ func (s session) command(ctx context.Context, args ...string) *exec.Cmd {
 	for _, e := range os.Environ() {
 		key, _, _ := strings.Cut(e, "=")
 		switch key {
-		case "TMUX", "TMUX_PANE", "TERM_SESSION_ID", "ITERM_SESSION_ID", "CODEX_DUO_RUN":
+		case "TMUX", "TMUX_PANE", "TERM_SESSION_ID", "ITERM_SESSION_ID", "CODEX_DUO_RUN", "CODEX_DUO_PEER":
 			continue
 		}
 		cmd.Env = append(cmd.Env, e)
@@ -320,8 +325,15 @@ func (s *session) create(ctx context.Context, master, worker string) (err error)
 		if p.Role == "worker" {
 			args = []string{"new-window", "-t", s.ID + ":"}
 		}
-		args = append(args, "-d", "-P", "-F", paneFormat, "-n", p.title(), "-c", s.Root, "-e", "CODEX_DUO_RUN="+s.Dir,
+		other := worker
+		if p.Role == "worker" {
+			other = master
+		}
+		args = append(args, "-e", "CODEX_DUO_PEER="+other, "-d", "-P", "-F", paneFormat, "-n", p.title(), "-c", s.Root, "-e", "CODEX_DUO_RUN="+s.Dir,
 			exe, p.Role, "--name", p.Name, "--log", s.Dir+"/"+p.Role+".jsonl")
+		if s.NoAuto {
+			args = append(args, "--no-auto-delegate")
+		}
 		if s.Safe {
 			args = append(args, "--safe")
 		}

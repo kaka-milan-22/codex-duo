@@ -343,7 +343,7 @@ func TestReleaseControllerOffline(t *testing.T) {
 				case "check-releases", "verify-releases":
 					out = "[[]]"
 					if mode == "release-exists" {
-						out = `[[],[{"tag_name":"v2.2.0"}]]`
+						out = fmt.Sprintf(`[[],[{"tag_name":%q}]]`, version)
 					}
 				case "check-refs":
 					if mode == "tag-exists" {

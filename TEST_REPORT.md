@@ -1,8 +1,77 @@
+# Codex Duo v2.3.0 验收报告
+
+2026-12-20（UTC+8），darwin/arm64，Go 1.27.4，Codex CLI 0.179.0，Git 2.54.0，tmux 3.8。**GO**，范围为已测的本地 1 Master + 1 Worker 协作、手动恢复、tmux 和隔离 Git 交付。发布包及校验值见 [Release Notes](RELEASE_NOTES_v2.3.md)。
+
+## 真实协作
+
+所有任务都使用全新的临时 Git 仓库和真实原生 TUI、app-server、Dynamic Tools。`testdata/v2.3/first/` 为开发期第一轮，8 个任务全部通过，80/80 Lifecycle ACK。`final/` 为安装用 Binary，9 个独立仓库共 10 个任务，9 个自动派单和 1 个显式派单全部通过。12 次独立审核，2 次 FAIL 后返工，10 份 automatic 和 2 份 task_report，96/96 Lifecycle ACK。两轮共 18 个任务、4 次实际返工、176/176 ACK。收据表示程序已接收事件，不能证明用户已读。
+
+下表中的目录均相对 `testdata/v2.3/final/`，原始 JSONL、收据、测试截图文本和合成文件只在本地保留。`verified.txt` 汇总两轮结果。完整 Task ID、Attempt、Thread、Turn、PID、Snapshot 和投递时间见每组 `Kaka.jsonl`、`Dev.jsonl`、`receipts.json`。原始输入是否包含前导 @ 见 `request.routing`，实际模式见 `task.assigned`。不采集完整用户输入到角色日志。
+
+| 项目 | 实际结果和证据 |
+| --- | --- |
+| T01、T05 自定义角色 | PASS。`roles` 两次独立问答确认 Kaka / Dev 的职责、Agent ID、Project ID 和同伴，见 master-role.txt、worker-role.txt。两个原生 TUI 各自有独立 PID 与 Thread |
+| T02 无 @ 开发 | PASS。`counter` 收到「实现一个并发安全的计数器，补充单元测试。」。Kaka 调用 agent_list 和 task_assign，Dev 写 counter.go、counter_test.go。双方的 `go test -race -count=1 ./...` 均退出 0。Master 没有 file.change |
+| T03 简单问答 | PASS。`roles/question.txt` 中 Kaka 直接解释 Mutex 与 RWMutex，恢复前的原始日志 Kaka1.jsonl 没有派单 |
+| T04 显式派单 | PASS。`explicit` 禁用自动派单后，Kaka 直接写 NOTES.md。接着 `@Dev` 显式任务由 Dev 修改 gate.sh，Kaka 审核 |
+| T06、T07 自动返工和独立性 | PASS。`repair` 和 `delivery` 都以无 @ 的两阶段实验开始。按测试要求先保留 `-gt 18` 边界缺陷，Worker 和 Master 各自运行真实 `sh acceptance.sh`，均退出 1。Master 读取文件并提交阻塞项，原 Dev Thread 修改为 `-ge 18`，两个测试退出 0。两次审核绑定不同 Snapshot，没有模拟 verdict。这是受控缺陷，不是随机缺陷检出率测试 |
+| T08 无报告 | PASS。`repair`、`managed`、`busy`、`delivery` 用 V2.2 shim 仅从 Worker 的 thread/start 移除 task_report。零次调用，报告及审核自动生成。对照组 `counter`、`roles` 正常提交补充报告 |
+| T09 无轮询 | PASS。`counter` 的派单 Turn 在 14:23:49 结束，直到 14:25:58 由事件启动 Review，期间没有 agent_list、task_status 或等待 Turn |
+| T10 Master 忙碌 | PASS。`busy` 用另一个人工计时诊断占用 Master。14:28:00 收到 action.queued，原 Turn 结束后 14:28:31 自动审核。计时命令只用于模拟并发的人工工作，不判断完成状态 |
+| T11 离线和排队 | PASS。`offline` 先单启 Master，request.queued 后才启动 Dev，实际执行一次。`queue` 第二项文档请求在第一项执行时入队。first.json 对应首次验收，确认后第二项才开始。未领取时进程重绑和崩溃窗口另有 Go 测试 |
+| T12 Thread 恢复 | PASS。`roles` 终止两个隔离进程后使用各自 `--resume`，新 PID、原 Thread、角色诊断正确，并成功完成新的无 @ 任务。外部路径、错误名称、角色或模式由 Go 测试拒绝 |
+| T13 Detach / Attach | PASS。`managed`、`delivery` 在 RUNNING 时真实 detach，后台通知及审核继续，恢复后 PID、Thread 不变，对比 attached.txt、detached.txt、restored.txt |
+| T14 Git 授权 | PASS。`delivery` 在末行附加 `交付：commit push`，只有 Master 的 PASS 后出现 stage、commit 和 push。临时 bare 的 refs/heads/main 与交付 Commit `3ebb0795335c4b59e79b681477d8957f4bf20a0f` 完全一致 |
+| T15 权限边界 | PASS。`--safe` 的 thread.bound 为 workspaceWrite / on-request，默认 dangerFullAccess / never。Native guard 使用隔离 app-server，两种模式下 Worker 提交退出 128 和 1，HEAD 均不存在。Worker 不能调用 task_review 由 Go 测试验证。`options.log` 确认托管开关及冲突拒绝 |
+
+安装后另在隔离项目用 `Lead` 和 `Dev` 两个手动 Session 实测双向 agent_send，各一收一发、各一条 ACK，未产生任务，见 `messages/`。`post-install.txt` 是 PATH 入口的托管双端启动、复用和关闭。只清理测试专属 Session。
+
+## 构建与回归
+
+Baseline 来自 `77dbe5f` 的项目外归档。普通测试 37.867 s，Race 103.530 s，Vet、Build 均成功。当前源码的检查如下。
+
+| 命令 | 结果 |
+| --- | --- |
+| `go test ./...` | PASS，42.550 s |
+| `go test -race ./...` | PASS，106.674 s |
+| `go vet ./...`、`go mod verify` | PASS |
+| `go build ./...` | PASS。为保护 PATH 所指旧 Binary，逐项核对 31 个构建与测试输入后在独立目录执行 |
+| `go test -count=1 -v ./...` | 顶层 65 PASS，0 FAIL，1 SKIP，子测试 45 PASS |
+| `DUO_LIVE_GUARD=1 go test -count=1 -v -run '^TestNativeWorkerGuard$' .` | 唯一默认 SKIP 单独通过 |
+| `bash testdata/managed.sh` | 自定义名称、两个同名目录隔离、重复 up、权限、重启、局部启动失败清理均通过 |
+
+V2.2 旧版测试保留。新增测试覆盖 Role 配置、权限和恢复、重复与离线请求、入队取消、领取前后崩溃、手动 Turn 隔离、审核者写入拒绝、协议不匹配。发布回归中同名 Release 的 fixture 跟随当前版本。`history` 复核 V2 loop、V2.1 iterm / api / installed 和 V2.2 原 17 个任务，保留历史预期的异常和失败。
+
+## 复验与边界
+
+从源码根目录运行以下命令。`live.py` 会启动一对真实 CLI 并消耗 Codex 配额。`delivery` 使用 YOLO 和一次隔离的本地 Git push，`counter`、`offline` 也使用 YOLO。其他用例使用 `--safe`。仅在可信环境运行。
+
+```bash
+uv run --offline --no-project --with pyte testdata/v2.3/live.py "$(command -v codex-duo)" repair
+uv run --offline --no-project testdata/v2.3/check.py repair "替换为第一行输出目录"
+```
+
+将第二条命令的最后一个参数换成第一行输出的目录。可选 case 为 roles、counter、repair、delivery、managed、busy、offline、queue、explicit。`pyte` 只为真实测试 PTY 保存诊断文本，程序和校验器不按终端文本决定任务完成。验收依赖真实模型行为，测试指令相同也可能产生不同计划。
+
+**NOT VERIFIED**　iTerm2 3.7.10 未运行。Doctor 验证 it2、标题辅助模块和 Hooks 配置，未实测本版 GUI、状态点、完整应用重启或 GUI API 故障。Linux、由本版 Duo 自动向 GitHub 发布 Release、升级前 Thread 跨版本恢复未验证。V2.2 发布后的本地旧审核因开发改动显示 STALE，符合预期。
+
+**安装与回滚**　`~/.local/bin/codex-duo` 仍指向项目根目录的 Binary。使用 `go build -trimpath -buildvcs=false -ldflags="-s -w -buildid="`，两次构建逐字节一致，Mach-O arm64 和 ad hoc 签名通过。SHA-256 为 `4dd3e29fb400c3745362893c8571a67d1088a6658625d6ba79960a5441577302`。安装前备份校验 V2.2。切换前后原 Session 两个 PID、Thread 均不变。待任务结束并由使用者关闭旧 Session 后，可在项目根目录回滚。
+
+```bash
+backup="$HOME/.local/share/codex-duo/backups/v2.2.0-2ff24729fe41"
+(cd "$backup" && shasum -a 256 -c SHA256SUMS) &&
+  install -m 0755 "$backup/codex-duo" dist/duo-rollback &&
+  mv dist/duo-rollback ./codex-duo &&
+  codex-duo --version
+```
+
+---
+
 # Codex Duo v2.2.0 验收报告
 
 2026-12-20（UTC+8）。Go 回归和打包通过。双端及 GUI 来自开发期历史记录，本轮未重开 TUI 或发布。
 
-## 当前源码实测
+## V2.2 历史源码实测
 
 darwin/arm64，Go 1.27.4，cgo，Git 2.54.0。各命令独立执行，均 exit 0。
 

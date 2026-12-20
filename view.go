@@ -107,7 +107,26 @@ func paired(a, b paneState) bool {
 		a.PeerThread == b.Agent.Thread && b.PeerThread == a.Agent.Thread && a.PeerPID == b.Agent.PID && b.PeerPID == a.Agent.PID
 }
 
+func showRole(name string, noAuto bool, root string, protocol int) {
+	if protocol == 0 {
+		fmt.Printf("Project %s · Master %s · Role Protocol unavailable (older session)\n", filepath.Base(root), name)
+		return
+	}
+	mode := "Enabled"
+	if noAuto {
+		mode = "Disabled"
+	}
+	fmt.Printf("Project %s · Master %s · Role Protocol v%d · Auto Delegation %s\n", filepath.Base(root), name, protocol, mode)
+}
 func printLifecycle(root string) error {
+	var q []queuedTask
+	if err := readJSON(projectDir(root)+"/waiting.json", &q); err == nil {
+		for _, item := range q {
+			fmt.Printf("Queued %s · owner=%s · %s\n", item.ID, item.Target, item.Dispatch)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	c, err := (journal{projectDir(root)}).read()
 	if err != nil {
 		return err
@@ -125,6 +144,9 @@ func printLifecycle(root string) error {
 	}
 	if terminal(t.State) && c.Notified == "" && pending == 0 {
 		pending++
+	}
+	if t.Dispatch != "" {
+		fmt.Printf("Assignment %s · owner=%s · reworks=%d · %.120q\n", t.Dispatch, t.Target, t.Round, t.Objective)
 	}
 	source := "—"
 	if t.Report != nil {
@@ -165,6 +187,9 @@ func manualStatus(root string) error {
 			continue
 		}
 		found = true
+		if role == "master" {
+			showRole(s.Agent.Name, s.Agent.NoAuto, root, s.Agent.RoleVersion)
+		}
 		fmt.Printf("Manual %s · %s pid=%d %s thread=%s\n", role, s.Agent.Name, s.Agent.PID, s.Agent.Status, s.Agent.Thread)
 	}
 	if !found {

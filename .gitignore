@@ -15,6 +15,9 @@
 !/testdata/v2.2/shim/
 !/testdata/v2.2/shim/codex.sh
 !/testdata/v2.2/shim/filter.py
+!/testdata/v2.3/
+!/testdata/v2.3/live.py
+!/testdata/v2.3/check.py
 logs/
 *.log
 *.log.*

@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.3.0 · 2026-12-20
+
+Role Protocol v1 在新建和恢复 Thread 时绑定身份与职责。Master 默认将工程任务交给 Worker，独立审核后按授权交付。保留显式 `@Worker`，支持 `--no-auto-delegate`。
+
+新增持久化等待队列、离线等待和手动 `--resume THREAD_ID`。审核 Turn 修改文件会阻止 PASS。派单后由事件唤醒审核，避免持续轮询。
+
+升级时请先完成在途任务，再用新版重启两端并新建 Thread。见[安装和升级](README.md)、[验收报告](TEST_REPORT.md)和[英文说明](RELEASE_NOTES_v2.3.md)。
+
 ## v2.2.0 · 2026-12-20
 
 新增自动报告、独立复测、三轮返工、持久化 ACK、排队恢复、通知去重、`--version` 和 `manifest`。
