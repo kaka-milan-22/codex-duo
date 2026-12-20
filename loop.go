@@ -102,10 +102,17 @@ type job struct {
 	attempt        int
 }
 
+// A steer only supersedes the draft that was present when it was sent.
+type turnDraft struct {
+	finalAnswer  string
+	stagedReport *report
+	stagedReview *verdict
+}
+
 // All state transitions run on the local TUI bridge goroutine.
 type loop struct {
 	resuming, queueWarning, lastPeerName string
-	reminded, assigned                   bool
+	deliveryUsed                         bool
 	starts                               map[string]bool
 	edits                                []string
 	shipping                             string
@@ -123,7 +130,6 @@ type loop struct {
 	alertRetries     int
 	retryAfter       time.Time
 	approvalDeadline <-chan time.Time
-	finalAnswer      string
 	reportRejected   bool
 	commands         []observation
 	lastIssue        string
@@ -151,8 +157,8 @@ type loop struct {
 	waitID                                            json.RawMessage
 	user, mention                                     string
 	audit                                             *audit
-	stagedReport                                      *report
-	stagedReview                                      *verdict
+	steers                                            map[string]turnDraft
+	turnDraft
 }
 
 func (l *loop) init() {
@@ -191,13 +197,13 @@ func (l *loop) busy() bool { return l.shipping != "" || l.starting || l.turn != 
 
 func (l *loop) begin(j job) {
 	l.active = j
-	l.reminded, l.assigned = false, false
+	l.deliveryUsed = false
 	l.starts = map[string]bool{}
-	l.finalAnswer, l.commands, l.edits = "", nil, nil
+	l.commands, l.edits = nil, nil
 	l.reportRejected = false
 	l.starting, l.canceled, l.interruptPending = true, false, false
 	l.user, l.mention, l.expected = "", "", ""
-	l.audit, l.stagedReport, l.stagedReview = nil, nil, nil
+	l.audit, l.steers, l.turnDraft = nil, nil, turnDraft{}
 	l.deadline = l.cfg.deadline()
 	l.publish()
 }
@@ -262,7 +268,7 @@ func (l *loop) end(state, reason string) {
 }
 func (l *loop) finalize(t *task) {
 	state, reason := t.State, t.Reason
-	if state != "PASS" {
+	if state != "PASS" && state != "REPORTED" {
 		l.lastIssue = reason
 	}
 	if l.ownsTurn() && l.busy() && !l.canceled && (l.starting || l.turn != "" && !l.pastTurns[l.turn]) && l.active.kind != "human" {
@@ -283,6 +289,10 @@ func (l *loop) finalize(t *task) {
 }
 
 func (l *loop) completed(status string) {
+	// Never finalize a decision under an unresolved correction.
+	for _, draft := range l.steers {
+		l.supersede(draft)
+	}
 	l.lastTurn = status
 	l.pastTurns[l.turn] = true
 	l.approvalDeadline = nil
@@ -308,7 +318,7 @@ func (l *loop) completed(status string) {
 	}
 	l.turn = ""
 	l.active = job{}
-	l.audit, l.stagedReport, l.stagedReview = nil, nil, nil
+	l.audit, l.steers, l.turnDraft = nil, nil, turnDraft{}
 	l.publish()
 	l.drain()
 }

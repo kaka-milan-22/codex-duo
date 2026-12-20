@@ -11,13 +11,13 @@ type rpcMessage struct {
 	ID     json.RawMessage
 	Method string
 	Params struct {
-		ThreadID, TurnID, Tool, Path string
-		History                      json.RawMessage
-		Ephemeral                    bool
-		Arguments                    json.RawMessage
-		Input                        []struct{ Type, Text string }
-		Turn                         struct{ ID, Status string }
-		Item                         reviewItem
+		ThreadID, TurnID, ExpectedTurnID, Tool, Path string
+		History                                      json.RawMessage
+		Ephemeral                                    bool
+		Arguments                                    json.RawMessage
+		Input                                        []struct{ Type, Text string }
+		Turn                                         struct{ ID, Status string }
+		Item                                         reviewItem
 	}
 	Result struct {
 		ExitCode *int
@@ -104,7 +104,7 @@ func (l *loop) fromUI(b []byte) {
 		}
 	case "turn/start":
 		if l.thread != "" && p.ThreadID == l.thread {
-			if l.busy() || l.holdManual() {
+			if l.busy() {
 				l.human = append(l.human, b)
 				l.event("user.queued", nil)
 				return
@@ -128,14 +128,14 @@ func (l *loop) fromUI(b []byte) {
 				ctx += "\nDuo could not attach this delivery directive. A standalone grant requires an eligible strict PASS in this thread. Explain that no automatic delivery was authorized. Do not run delivery commands or assign this directive."
 				l.notice("无法追加自动交付。需在原审核 Thread 中有符合条件的严格审核 PASS。")
 			} else if l.cfg.role == "master" && (l.cfg.strictReview || parseGrant(l.user) != nil) {
-				ctx += "\nThis assignment uses strict review. Include one exact test_command for changes. Keep delivery commands out of the assignment. Duo handles authorized delivery after PASS."
+				ctx += "\nFor strict review include one exact test_command for changes. Keep delivery commands out of assignments. A delivery grant applies to the first assignment only. Duo handles authorized delivery after strict PASS."
 			}
 			if n := l.mention; n != "" {
 				if err := l.resolve(n); err != nil && !(l.cfg.role == "master" && l.knownWorker(n)) {
 					l.notice(err.Error())
 					ctx += "\nTell user: " + err.Error() + ". Do not delegate or do it yourself."
 				} else if l.cfg.role == "master" {
-					ctx += "\nExplicit delegation to @" + n + ". You MUST use task_assign targeting " + n + " for this request. Do not implement it yourself."
+					ctx += "\nAddress @" + n + ". Use agent_send for conversation or task_assign for delegated work, according to the user's request."
 				} else {
 					ctx += "\nSend this human message with agent_send targeting " + n + "."
 				}
@@ -164,16 +164,26 @@ func (l *loop) fromUI(b []byte) {
 			}
 		}
 	case "turn/steer":
-		if l.thread != "" && p.ThreadID == l.thread && (l.active.kind == "work" || l.active.kind == "review") {
-			l.ui(encode(object{"id": m.ID, "error": object{"code": -32000, "message": "Duo task active. Interrupt to change scope, or queue a separate message."}}))
-			return
-		}
-		if l.thread != "" && p.ThreadID == l.thread && l.active.id != "" {
-			l.stagedReview, l.stagedReport = nil, nil
-			l.event("user.steer", nil)
+		if id != "" && l.thread != "" && p.ThreadID == l.thread && l.turn != "" && (p.ExpectedTurnID == "" || p.ExpectedTurnID == l.turn) && l.ownsTurn() {
+			if l.steers == nil {
+				l.steers = make(map[string]turnDraft)
+			}
+			l.steers[id] = l.turnDraft
 		}
 	}
 	l.server(b)
+}
+
+func (l *loop) supersede(d turnDraft) {
+	if l.stagedReport == d.stagedReport {
+		l.stagedReport = nil
+	}
+	if l.stagedReview == d.stagedReview {
+		l.stagedReview = nil
+	}
+	if l.finalAnswer == d.finalAnswer {
+		l.finalAnswer = ""
+	}
 }
 
 func (l *loop) detach() {
@@ -183,6 +193,7 @@ func (l *loop) detach() {
 	l.approvalDeadline = nil
 	l.deadline, l.approvals, l.queue, l.audit = nil, nil, nil, nil
 	l.active = job{}
+	l.steers, l.turnDraft = nil, turnDraft{}
 	for _, b := range l.human {
 		var m rpcMessage
 		json.Unmarshal(b, &m)
@@ -200,6 +211,13 @@ func (l *loop) fromServer(b []byte) {
 	}
 	id, p := string(m.ID), m.Params
 	if m.Method == "" && id != "" {
+		if draft, ok := l.steers[id]; ok {
+			delete(l.steers, id)
+			if len(m.Error) == 0 {
+				l.supersede(draft)
+				l.event("user.steer", nil)
+			}
+		}
 		if id == l.shipping {
 			l.delivered(m.Result.ExitCode, "command failed or denied by app-server", m.Result.Stdout)
 			l.publish()
@@ -211,7 +229,7 @@ func (l *loop) fromServer(b []byte) {
 			t := m.Result.Thread
 			root, _ := filepath.EvalSymlinks(t.Cwd)
 			policyOK := !l.cfg.safe || m.Result.Sandbox.Type == "workspaceWrite" && m.Result.ApprovalPolicy == "on-request"
-			if (resume == "" || resume == t.ID) && !t.Ephemeral && t.ID != "" && root == l.cfg.root && root != "" && policyOK {
+			if (resume == "" || resume == t.ID) && !t.Ephemeral && t.ID != "" && root == l.cfg.workingDir() && root != "" && policyOK {
 				l.thread = t.ID
 				l.boundRole(resume != "")
 				l.event("thread.bound", object{"sandbox": m.Result.Sandbox.Type, "approval": m.Result.ApprovalPolicy})
@@ -259,11 +277,6 @@ func (l *loop) fromServer(b []byte) {
 	switch m.Method {
 	case "item/started", "item/completed":
 		if p.TurnID != "" && p.TurnID == l.turn && !l.canceled {
-			if p.Item.Type == "fileChange" && l.cfg.role == "master" && !l.reminded && !l.cfg.noAuto && l.active.kind == "human" && l.peer.Thread != "" {
-				l.reminded = true
-				l.event("role.edit_reminder", object{"peer": l.peer.Name})
-				l.notice("Master 正在编辑，请确认已明确接管。通常应由 @" + l.peer.Name + " 实现，Master 独立验收")
-			}
 			if m.Method == "item/completed" && p.Item.Type == "fileChange" {
 				for _, f := range p.Item.Changes {
 					name := f.Path

@@ -7,9 +7,8 @@ import (
 	"time"
 )
 
-// A v22 peer assumes every assignment has a Snapshot and cannot run
-// standard reviews. Do not pair it with a new process during an upgrade.
-const peerProtocol = 23
+// Older peers cannot recognize REPORTED as a terminal state.
+const peerProtocol = 24
 
 func (l *loop) publish() {
 	state := "IDLE"
@@ -244,7 +243,7 @@ func (l *loop) drain() {
 	if l.busy() || l.thread == "" {
 		return
 	}
-	if len(l.human) > 0 && !l.holdManual() {
+	if len(l.human) > 0 {
 		b := l.human[0]
 		l.human = l.human[1:]
 		l.fromUI(b)
@@ -282,8 +281,10 @@ func (l *loop) drain() {
 			var extra string
 			text, extra, err = l.prepareReview(t)
 			ctx += "\n" + extra
-		case "message", "alert":
-			ctx += "\nInformational peer message only. Acknowledge visibly. No commands, forwarding, edits or automatic replies."
+		case "message":
+			ctx += "\nPeer message. Use agent_send for a useful reply or follow-up. Avoid acknowledgement loops."
+		case "alert":
+			ctx += "\nDuo status notification. Inform the user. This does not authorize retrying the task."
 		}
 		if err != nil {
 			l.starting = false

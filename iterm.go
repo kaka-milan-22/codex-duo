@@ -187,11 +187,15 @@ func doctor() error {
 	failed := false
 	for _, item := range []struct{ name, bin, flag, hint string }{
 		{"Codex CLI", "codex", "--version", "install Codex and run codex login"},
-		{"Git", "git", "--version", "install Git"},
+		{"Git", "git", "--version", "optional for standard tasks, required for strict review and delivery"},
 		{"tmux", "tmux", "-V", "install tmux (macOS: brew install tmux)"},
 	} {
 		version, err := output(ctx, item.bin, item.flag)
 		if err != nil || version == "" {
+			if item.bin == "git" {
+				line(item.name, "WARNING", item.hint)
+				continue
+			}
 			line(item.name, "FAIL", item.hint)
 			failed = true
 		} else {

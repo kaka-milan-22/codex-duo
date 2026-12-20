@@ -97,15 +97,24 @@ func TestDispatchPolicy(t *testing.T) {
 	if a.current == nil || a.current.Dispatch != "explicit" || !a.current.Delivery.Push {
 		t.Fatal("explicit request failed")
 	}
-	if !strings.Contains(a.tool("task_assign", req), "one complete") || len(a.waiting()) != 0 {
+	if !strings.Contains(a.tool("task_assign", req), "already active") || len(a.waiting()) != 0 {
 		t.Fatal("duplicate dispatch")
 	}
-	if !strings.Contains(a.tool("agent_list", object{}), "End this turn") {
-		t.Fatal("polling allowed")
+	first := a.current.ID
+	req.Objective = "second task"
+	if got := a.tool("task_assign", req); !strings.Contains(got, "QUEUED") {
+		t.Fatal(got)
+	}
+	q := a.waiting()
+	if len(q) != 1 || q[0].ID == first || q[0].Plan != nil || q[0].ReviewMode != standardReview || a.active.id != first {
+		t.Fatal("second task reused the grant or replaced the active task", q)
+	}
+	if !strings.Contains(a.tool("agent_list", object{}), q[0].ID) || !strings.Contains(a.tool("task_status", object{"task_id": first}), "ASSIGNED") {
+		t.Fatal("dispatch hid the queue or active task")
 	}
 }
 
-func TestRoleCorrectionAndReviewEdits(t *testing.T) {
+func TestHandoffAfterEditsAndStrictReviewEdits(t *testing.T) {
 	tempRepo(t)
 	a, b := pair(t)
 	a.begin()
@@ -114,8 +123,8 @@ func TestRoleCorrectionAndReviewEdits(t *testing.T) {
 	}
 	edit()
 	edit()
-	if strings.Count(strings.Join(a.events, " "), "role.edit_reminder") != 1 || !strings.Contains(a.tool("task_assign", requestFor("B")), "already edited") {
-		t.Fatal("missing correction")
+	if strings.Contains(strings.Join(a.events, " "), "role.edit_reminder") || !strings.Contains(a.tool("task_assign", requestFor("B")), "ASSIGNED") {
+		t.Fatal("editing prevented handoff")
 	}
 	a.completed("completed")
 	a, b = pair(t)
@@ -192,7 +201,7 @@ func TestBusyQueueIsolation(t *testing.T) {
 		t.Fatal("second job rejected")
 	}
 	id := a.waiting()[0].ID
-	if a.current.ID != first || !strings.Contains(a.tool("task_status", object{"task_id": id}), "End this turn") {
+	if a.current.ID != first || !strings.Contains(a.tool("task_status", object{"task_id": id}), "QUEUED") {
 		t.Fatal("mixed tasks")
 	}
 	a.completed("completed")
@@ -216,13 +225,14 @@ func TestWorkerManualDuringReview(t *testing.T) {
 	a.completed("completed")
 	deliverAttempt(t, a, b, 0)
 	b.fromUI([]byte(`{"id":10,"method":"turn/start","params":{"threadId":"second","input":[{"type":"text","text":"manual"}]}}`))
-	if b.busy() || len(b.human) != 1 {
-		t.Fatal("manual work overlapped review")
+	if !b.starting || len(b.human) != 0 || b.active.kind != "human" || b.active.id != "" || b.current == nil {
+		t.Fatal("idle Worker input blocked by pending review")
 	}
+	b.startAuto("manual")
 	review(t, a, validPass)
 	a.completed("completed")
 	relay(a, b)
-	if b.current != nil || !b.busy() || len(b.human) != 0 || b.active.kind != "human" || b.active.id != "" {
+	if b.current != nil || b.turn != "manual" || b.canceled || len(b.human) != 0 || b.active.kind != "human" || b.active.id != "" {
 		t.Fatal("manual input lost or correlated")
 	}
 }
@@ -273,4 +283,90 @@ func TestMixedRoleProtocol(t *testing.T) {
 	if a.resolve("B") == nil || a.knownWorker("B") {
 		t.Fatal("legacy peer accepted")
 	}
+}
+
+func TestPeerConversationWithoutAssignment(t *testing.T) {
+	a, b := pair(t)
+	a.cfg.noAuto = true
+	a.fromUI([]byte(`{"id":1,"method":"turn/start","params":{"threadId":"primary","input":[{"type":"text","text":"@B 现在进度如何？"}]}}`))
+	if ctx := a.sent[len(a.sent)-1]; !strings.Contains(ctx, "agent_send") || strings.Contains(ctx, "MUST use task_assign") {
+		t.Fatal(ctx)
+	}
+	a.startAuto("human")
+	send := func(h *harness, target, content string) {
+		t.Helper()
+		got := h.tool("agent_send", object{"target": target, "content": content})
+		if !strings.Contains(got, `"success":true`) {
+			t.Fatal(got)
+		}
+	}
+	send(a, "@B", "progress?")
+	a.completed("completed")
+	relay(a, b)
+	if b.active.kind != "message" || b.active.text != "progress?" || b.current != nil {
+		t.Fatal(b.events)
+	}
+	b.startAuto("question")
+	send(b, "A", "implemented")
+	send(b, "@A", "tests passed")
+	b.completed("completed")
+	relay(b, a)
+	if a.active.kind != "message" || a.active.text != "implemented" || len(a.queue) != 1 {
+		t.Fatal(a.events)
+	}
+	a.startAuto("reply")
+	send(a, "B", "how many tests?")
+	a.completed("completed")
+	if a.active.text != "tests passed" || a.current != nil || len(a.waiting()) != 0 {
+		t.Fatal("message became an assignment or was dropped")
+	}
+}
+
+func TestTaskSteerAndPeerUpdates(t *testing.T) {
+	a, b := pair(t)
+	assign(t, a)
+	id := a.current.ID
+	a.completed("completed")
+	relay(a, b)
+	b.startAuto("work")
+	steer := func(h *harness) {
+		t.Helper()
+		msg := encode(object{"id": 52, "method": "turn/steer", "params": object{
+			"threadId": h.thread, "expectedTurnId": h.turn,
+			"input": []object{{"type": "text", "text": "check again"}},
+		}})
+		old := h.turnDraft
+		h.fromUI(msg)
+		h.fromServer([]byte(`{"id":52,"error":{"code":-32602,"message":"rejected"}}`))
+		if h.turnDraft != old {
+			t.Fatal("rejected steer lost a provisional result")
+		}
+		h.fromUI(msg)
+		h.fromServer(encode(object{"id": 52, "result": object{"turnId": h.turn}}))
+		if h.sent[len(h.sent)-1] != string(msg) || h.stagedReview != nil || h.stagedReport != nil || !h.ownsTurn() {
+			t.Fatal("steer blocked or old decision retained", h.events)
+		}
+		got := h.tool("agent_send", object{"target": h.peer.Name, "task_id": id, "content": "checking"})
+		if !strings.Contains(got, `"success":true`) {
+			t.Fatal(got)
+		}
+	}
+	b.stagedReport = &report{Summary: "obsolete"}
+	steer(b)
+	b.finalAnswer = "checked again"
+	b.completed("completed")
+	relay(b, a)
+	if a.active.kind != "message" {
+		t.Fatal(a.events)
+	}
+	a.startAuto("update")
+	a.completed("completed")
+	a.startAuto("review")
+	if a.active.kind != "review" || a.current.Report.Summary != "checked again" {
+		t.Fatal("report mixed with peer chat", a.events)
+	}
+	review(t, a, validPass)
+	steer(a)
+	a.completed("completed")
+	checkBook(t, a, "REPORTED")
 }

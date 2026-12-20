@@ -12,6 +12,12 @@ import (
 
 func tempRepo(t *testing.T) {
 	t.Helper()
+	tempProject(t)
+	gitCmd(t, "init", "-q")
+}
+
+func tempProject(t *testing.T) {
+	t.Helper()
 	prev, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +43,6 @@ func tempRepo(t *testing.T) {
 	t.Setenv("GIT_CONFIG_COUNT", "0")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	gitCmd(t, "init", "-q")
 }
 func gitCmd(t *testing.T, args ...string) {
 	t.Helper()

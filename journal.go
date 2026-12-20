@@ -165,7 +165,7 @@ func (j journal) update(fn func(*checkpoint) error) (checkpoint, error) {
 
 func terminal(s string) bool {
 	switch s {
-	case "PASS", "FAILED", "STALE", "TIMEOUT", "INTERRUPTED", "CANCELED":
+	case "PASS", "REPORTED", "FAILED", "STALE", "TIMEOUT", "INTERRUPTED", "CANCELED":
 		return true
 	}
 	return false
@@ -181,6 +181,9 @@ func allowedChange(c *checkpoint, role, to string) bool {
 	}
 	if terminal(from) {
 		return from == "PASS" && to == "STALE"
+	}
+	if to == "REPORTED" {
+		return role == "master" && from == "REVIEWING" && !c.Task.strict() && c.Task.Report != nil
 	}
 	if terminal(to) && to != "PASS" && to != "STALE" {
 		return true
@@ -255,6 +258,9 @@ func (l *loop) change(t *task, to, why string) bool {
 			return errConflict
 		}
 		if to == "PASS" && (t.Review == nil || t.Review.Verdict != "PASS" || c.ReviewThread != l.thread) {
+			return errConflict
+		}
+		if to == "REPORTED" && (t.Review != nil || c.ReviewThread != l.thread) {
 			return errConflict
 		}
 		if to == "REWORK" && (t.Review == nil || t.Review.Verdict != "FAIL" || c.ReviewThread != l.thread) {

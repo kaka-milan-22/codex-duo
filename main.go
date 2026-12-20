@@ -21,13 +21,20 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const version = "v2.3.2"
+const version = "v2.3.3"
 
 type config struct {
-	role, name, root, logPath, resume, peerName string
-	noAuto, strictReview                        bool
-	safe                                        bool
-	timeout                                     time.Duration
+	role, name, root, cwd, logPath, resume, peerName string
+	noAuto, strictReview                             bool
+	safe                                             bool
+	timeout                                          time.Duration
+}
+
+func (c config) workingDir() string {
+	if c.cwd != "" {
+		return c.cwd
+	}
+	return c.root
 }
 
 func (c config) mode() string {
@@ -87,11 +94,12 @@ func main() {
 	flag.BoolVar(&cfg.strictReview, "strict-review", false, "require snapshot and verification evidence for all Master assignments")
 	flag.StringVar(&cfg.resume, "resume", "", "resume a matching Duo thread by id")
 	flag.DurationVar(&cfg.timeout, "timeout", 0, "optional turn, approval and task timeout (0 disables)")
-	flag.StringVar(&cfg.logPath, "log", "", "new JSONL file outside the working tree (default: private temp directory)")
+	flag.StringVar(&cfg.logPath, "log", "", "new JSONL file outside the project directory (default: private temp directory)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "codex-duo", version)
-		fmt.Fprintln(os.Stderr, "Usage: codex-duo master|worker --name NAME [--safe] [options] [initial prompt]  (same Git root)")
-		fmt.Fprintln(os.Stderr, "       codex-duo up [--master A] [--worker B] [--safe] [--strict-review] [--no-auto-delegate] | attach | detach | status | down | doctor")
+		fmt.Fprintln(os.Stderr, "Usage: codex-duo master|worker --name NAME [--safe] [options] [initial prompt]  (same project directory or Git worktree)")
+		fmt.Fprintln(os.Stderr, "       codex-duo up [--master A] [--worker B] [--safe] [--strict-review] [--no-auto-delegate] | attach | detach | doctor")
+		fmt.Fprintln(os.Stderr, "       codex-duo status [--all] | down [--all]")
 		fmt.Fprintln(os.Stderr, "       codex-duo --version | --help")
 		fmt.Fprintln(os.Stderr, "       codex-duo manifest [--initial] [--release TAG --repo OWNER/REPO]")
 		flag.PrintDefaults()
@@ -119,15 +127,8 @@ func run(cfg config, prompt string) error {
 	if _, err := exec.LookPath("codex"); err != nil {
 		return err
 	}
-	prefix, err := exec.Command("git", "rev-parse", "--show-prefix").Output()
-	if err != nil || string(prefix) != "\n" {
-		return errors.New("run codex-duo from the Git worktree root")
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	cfg.root, err = filepath.EvalSymlinks(wd)
+	var err error
+	cfg.root, cfg.cwd, err = sessionPaths()
 	if err != nil {
 		return err
 	}
@@ -160,10 +161,6 @@ func run(cfg config, prompt string) error {
 		logPath = dir + "/events.jsonl"
 	} else {
 		// An event written during review would invalidate its own snapshot.
-		root, err := os.Getwd()
-		if err != nil {
-			return err
-		}
 		parent, err := filepath.Abs(filepath.Dir(logPath))
 		if err != nil {
 			return err
@@ -172,12 +169,8 @@ func run(cfg config, prompt string) error {
 		if err != nil {
 			return err
 		}
-		root, err = filepath.EvalSymlinks(root)
-		if err != nil {
-			return err
-		}
-		if parent == root || strings.HasPrefix(parent, root+"/") {
-			return errors.New("-log must be outside the Git worktree")
+		if parent == cfg.root || strings.HasPrefix(parent, cfg.root+"/") {
+			return errors.New("-log must be outside the project directory")
 		}
 	}
 	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

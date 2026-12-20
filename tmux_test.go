@@ -25,6 +25,10 @@ func TestProjectIdentity(t *testing.T) {
 	if err != nil || sub != root {
 		t.Fatal(root, sub, err)
 	}
+	scope, cwd, err := sessionPaths()
+	if err != nil || scope != root || cwd != filepath.Join(root, "sub folder") {
+		t.Fatal("nested session lost its project or launch directory", scope, cwd, err)
+	}
 	if sessionName("/a/same") == sessionName("/b/same") || strings.ContainsAny(sessionName("/a/dir:a.b c"), ".: ") {
 		t.Fatal("unsafe or ambiguous name")
 	}

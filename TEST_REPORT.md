@@ -1,5 +1,21 @@
 # Codex Duo 验收报告
 
+## v2.3.3 · 跨项目 Session 管理
+
+2026-12-20（UTC+8），darwin/arm64，Go 1.27.4，Codex CLI 0.179.0，tmux 3.8。以下测试在从 Git index 导出的源码上运行。
+
+| 验证 | 结果 |
+| --- | --- |
+| `DUO_LIVE_GIT=1 go test -count=1 -v ./...` | 顶层 86 PASS，0 FAIL，0 SKIP |
+| `DUO_LIVE_GIT=1 GORACE=atexit_sleep_ms=0 go test -race -count=1 -v ./...` | 顶层 86 PASS，0 FAIL，0 SKIP |
+| `go vet ./...`、`go mod verify`、`gofmt -l *.go` | 通过，格式检查无输出 |
+| `bash testdata/managed.sh` | 真实 Codex 和 tmux 验证双端启动、Session 复用、同名项目隔离、普通目录启动、按项目停止和失败清理 |
+| macOS Apple Silicon 发布包 | 工作区和导出源码构建的 Binary 逐字节一致。校验归档内容、SHA256SUMS、ad hoc 签名、版本、`doctor` 和 Release Manifest。详见 [Release Notes](RELEASE_NOTES_v2.3.3.md) |
+
+跨项目测试使用独立的 tmux Socket 和占位进程。覆盖同名目录、无在线 Session、重复停止、手动 Agent 保留、项目锁冲突、Session 替换、Pane PID 不匹配和 Manifest 异常。单个项目验证失败时，其他有效项目仍能正常停止。
+
+本次未使用真实模型执行端到端任务对话。下方记录对应历史版本。
+
 ## v2.3.2 · 按需严格审核
 
 2026-12-20（UTC+8），darwin/arm64，Go 1.27.4，Codex CLI 0.179.0。

@@ -192,10 +192,10 @@ func (l *loop) notifyTerminal(c *checkpoint) {
 		l.ship(c)
 		return
 	}
-	if t.State == "PASS" && c.ReviewThread == l.thread {
+	if (t.State == "PASS" || t.State == "REPORTED") && c.ReviewThread == l.thread {
 		// Native warning is targeted at the exact Master that authored this
 		// decision. On restart replay it as a visible notification turn instead.
-		l.notice(t.ID + " · PASS · " + t.Reason)
+		l.notice(t.ID + " · " + t.State + " · " + t.Reason)
 		l.ackAlert(t.ID)
 		return
 	}

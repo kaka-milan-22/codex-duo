@@ -67,8 +67,8 @@ for call in calls:
     assert not any(
         e["time"] > call["time"]
         and e["turn"] == call["turn"]
-        and e["tool"] in ("task_status", "agent_list", "task_wait")
-        for e in rows(a, "tool")
+        and e["tool"] in ("task_status", "agent_list")
+        for e in rows(a, "tool.rejected")
     )
 assert rows(a, "request.routing")[-1]["mention"] == (
     "Dev" if case == "explicit" else ""

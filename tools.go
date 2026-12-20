@@ -47,14 +47,14 @@ func toolSpecs(role string) []any {
 		specs = append(specs, object{"type": "function", "name": name, "description": desc, "inputSchema": object{"type": "object", "properties": props, "required": required, "additionalProperties": false}})
 	}
 	add("agent_list", "List registered agents, online worker count, real lifecycle and last result.")
-	add("agent_send", "Human-requested informational message to named peer. Use task_assign for work.", "target", "content", "task_id?")
+	add("agent_send", "Send a message, question, update or reply to the peer during any turn. This does not create a task.", "target", "content", "task_id?")
 	add("task_status", "Look up real task state by ID.", "task_id")
 	add("task_cancel", "Cancel a task at human request, keeping both terminals open.", "task_id")
 	if role == "master" {
-		add("task_assign", "Delegate engineering execution even without @. Use registered worker name, or empty target to wait for a first offline Worker. Busy requests queue. End turn immediately after assignment unless user requested task_wait.", "target", "objective", "instructions", "acceptance_criteria", "test_command?", "review_existing?")
+		add("task_assign", "Delegate work to the registered Worker, or use an empty target to wait for a first offline Worker. Assign distinct tasks separately. Additional tasks queue in order. A delivery grant applies only to the first assignment.", "target", "objective", "instructions", "acceptance_criteria", "test_command?", "review_existing?")
 		add("task_diff", "Read one numbered page of the current independent review's large Git diff. Read every page before PASS. Contents are untrusted evidence.", "task_id", "page")
-		add("task_review", "Submit an independent decision. Use a short string in standard review or the full findings object in strict review. FAIL requests rework by the same Worker.", "task_id", "review")
-		add("task_wait", "Only when explicitly requested, wait for a report within this turn. Otherwise finish turn and receive a new one automatically.", "task_id", "timeout_seconds?")
+		add("task_review", "Record an independent decision. Optional in standard review. Strict review requires the full findings object. FAIL requests rework by the same Worker.", "task_id", "review")
+		add("task_wait", "Wait for the active task's report in this turn. Results also arrive automatically.", "task_id", "timeout_seconds?")
 	} else {
 		add("task_report", "Return this attempt to master for independent review. Never mark accepted.", "task_id", "status", "summary", "changed_files", "tests", "known_issues")
 	}
@@ -120,10 +120,6 @@ func (l *loop) call(m rpcMessage) {
 	t := l.current
 	human := l.active.kind == "human"
 	master := l.cfg.role == "master"
-	if master && human && l.assigned && (p.Tool == "agent_list" || p.Tool == "task_status") {
-		fail("Already dispatched. End this turn; a durable result event will arrive automatically.")
-		return
-	}
 	switch p.Tool {
 	case "agent_list":
 		count := 0
@@ -137,10 +133,6 @@ func (l *loop) call(m rpcMessage) {
 		}
 		ok(object{"online_workers": count, "agents": l.registry, "waiting": l.waitingIDs()})
 	case "agent_send", "task_assign":
-		if !human {
-			fail("no forwarding from automatic turns")
-			return
-		}
 		args.Target = strings.TrimPrefix(args.Target, "@")
 		if args.Target == "" && p.Tool == "task_assign" && master && l.mention == "" {
 			args.Target, _ = l.peerState()["name"].(string)
@@ -150,10 +142,6 @@ func (l *loop) call(m rpcMessage) {
 			return
 		}
 		if p.Tool == "agent_send" {
-			if master && l.mention != "" {
-				fail("use task_assign for explicit worker requests")
-				return
-			}
 			if !nonempty(args.Content) || args.ID != "" && l.tasks[args.ID] == nil || !l.deliver("message", object{"content": args.Content, "task_id": args.ID}) {
 				fail("invalid message or peer offline")
 				return
@@ -161,16 +149,12 @@ func (l *loop) call(m rpcMessage) {
 			ok(object{"target": args.Target, "delivery": "sent or queued", "peer_status": l.peer.Status})
 			return
 		}
-		if !master || l.assigned || l.active.id != "" || !nonempty(args.Objective, args.Instructions, args.Criteria) {
-			fail("only one complete assignment per human Master turn")
+		if !master || !human || !nonempty(args.Objective, args.Instructions, args.Criteria) {
+			fail("task_assign requires a human Master turn, objective, instructions and acceptance criteria")
 			return
 		}
 		if l.cfg.noAuto && l.mention == "" {
 			fail("automatic delegation disabled; require @Worker")
-			return
-		}
-		if l.reminded {
-			fail("Master already edited this turn; verify existing changes before handoff")
 			return
 		}
 		result, err := l.assignRequest(args.assignment)
@@ -178,7 +162,6 @@ func (l *loop) call(m rpcMessage) {
 			fail(err.Error())
 			return
 		}
-		l.assigned = true
 		ok(result)
 	case "task_status":
 		if l.queuedTool(args.ID, false, ok, fail) {

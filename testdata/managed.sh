@@ -9,12 +9,12 @@ base=$(mktemp -d /tmp/duo21-live-XXXXXXXX)
 bin="$base/codex-duo"
 go build -o "$bin" .
 echo "temporary repos: $base"
-mkdir -p "$base/left/demo project/nested" "$base/right/demo project" "$base/fail" "$base/stub"
+mkdir -p "$base/left/demo project/nested" "$base/right/demo project" "$base/plain folder" "$base/fail" "$base/stub"
 left="$base/left/demo project"
 right="$base/right/demo project"
 for repo in "$left" "$right" "$base/fail"; do git -C "$repo" init -q; done
 cleanup() {
-  for repo in "$left" "$right" "$base/fail"; do
+  for repo in "$left" "$right" "$base/fail" "$base/plain folder"; do
     (cd "$repo"; "$bin" down) || true
   done
 }
@@ -45,6 +45,14 @@ test "$one" = "$("$bin" status)"
 "$bin" up --safe </dev/null >"$base/restart"
 "$bin" down
 echo 'PASS: custom names, native, safe, strict review, reuse, canonical roots, two projects and scoped down'
+cd "$base/plain folder"
+"$bin" up </dev/null >"$base/plain-start"
+"$bin" status | grep -F 'NATIVE · strict-review=false'
+"$bin" detach
+"$bin" down
+"$bin" status | grep -F OFFLINE
+test ! -e .git
+echo 'PASS: non-Git project, native startup, status, detach and down'
 # Only this isolated test repository uses an intentionally failing Codex executable.
 printf '%s\n' '#!/bin/sh' 'exit 45' >"$base/stub/codex"
 chmod +x "$base/stub/codex"

@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,9 +92,32 @@ func readJSON(path string, v any) error {
 	}
 	return json.Unmarshal(data, v)
 }
+
+// Discovery reads records from more than one project. Do not follow links
+// or block on a pipe in place of a registry file.
+func readRegistryJSON(path string, v any) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || int(st.Sys().(*syscall.Stat_t).Uid) != os.Getuid() {
+		return errors.New("unsafe registry file")
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
 func (s session) state(p pane) (paneState, error) {
 	var v paneState
-	err := readJSON(filepath.Join(s.Dir, p.Role+".json"), &v)
+	err := readRegistryJSON(filepath.Join(s.Dir, p.Role+".json"), &v)
 	if err != nil {
 		return v, err
 	}
@@ -172,27 +197,34 @@ func printLifecycle(root string) error {
 
 // A stale file alone is not a live manual agent. Require both the role
 // lock and the recorded process to still exist.
-func manualStatus(root string) error {
-	found := false
-	dir := projectDir(root)
+func manualAgents(dir string) []agent {
+	var agents []agent
 	for _, role := range []string{"master", "worker"} {
-		f, e := os.OpenFile(filepath.Join(dir, role+".lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		f, e := os.OpenFile(filepath.Join(dir, role+".lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if e != nil {
 			continue
 		}
 		locked := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == syscall.EWOULDBLOCK
 		f.Close()
 		var s paneState
-		if !locked || readJSON(filepath.Join(dir, "manual-"+role+".json"), &s) != nil || s.Agent.Role != role || s.Agent.Root != root || !alive(s.Agent.PID) {
+		if !locked || readRegistryJSON(filepath.Join(dir, "manual-"+role+".json"), &s) != nil || s.Agent.Role != role ||
+			!filepath.IsAbs(s.Agent.Root) || projectDir(s.Agent.Root) != dir || !alive(s.Agent.PID) {
 			continue
 		}
-		found = true
-		if role == "master" {
-			showRole(s.Agent.Name, s.Agent.NoAuto, root, s.Agent.RoleVersion)
-		}
-		fmt.Printf("Manual %s · %s pid=%d %s thread=%s\n", role, s.Agent.Name, s.Agent.PID, s.Agent.Status, s.Agent.Thread)
+		agents = append(agents, s.Agent)
 	}
-	if !found {
+	return agents
+}
+
+func manualStatus(root string) error {
+	agents := manualAgents(projectDir(root))
+	for _, a := range agents {
+		if a.Role == "master" {
+			showRole(a.Name, a.NoAuto, root, a.RoleVersion)
+		}
+		fmt.Printf("Manual %s · %s pid=%d %s thread=%s\n", a.Role, a.Name, a.PID, a.Status, a.Thread)
+	}
+	if len(agents) == 0 {
 		fmt.Println("Managed Duo OFFLINE ·", sessionName(root))
 	}
 	return printLifecycle(root)

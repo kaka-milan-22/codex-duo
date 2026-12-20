@@ -93,7 +93,7 @@ func captureSnapshot(base baselineFiles, reviewExisting bool) (snapshot, error) 
 	git := func(args ...string) (string, error) { return gitOutput(maxDiff, args...) }
 	root, err := git("rev-parse", "--show-prefix")
 	if err != nil || root != "\n" {
-		return s, fmt.Errorf("run codex-duo from the Git worktree root")
+		return s, fmt.Errorf("strict review and delivery require a Git worktree root")
 	}
 	head, err := git("rev-parse", "--verify", "HEAD")
 	if err != nil {

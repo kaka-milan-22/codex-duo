@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// One private full-duplex link per physical worktree. The transport has no
+// One private full-duplex link per project. The transport has no
 // knowledge of Codex, the review protocol or either terminal's lifetime.
 type packet struct {
 	Kind string          `json:"kind"`
@@ -35,9 +35,13 @@ type link struct {
 	events   chan delivery
 }
 
+func projectPrefix() string {
+	return fmt.Sprintf("/tmp/codex-duo-v2-%d-", os.Getuid())
+}
+
 func projectDir(root string) string {
 	key := sha256.Sum256([]byte(root))
-	return fmt.Sprintf("/tmp/codex-duo-v2-%d-%x", os.Getuid(), key[:12])
+	return fmt.Sprintf("%s%x", projectPrefix(), key[:12])
 }
 
 func openLink(cfg config) (*link, error) {
@@ -48,6 +52,10 @@ func privateDir(dir string) error {
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
+	return checkPrivateDir(dir)
+}
+
+func checkPrivateDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Getuid() {
 		return errors.New("unsafe rendezvous directory")
@@ -69,7 +77,7 @@ func listenLink(dir, role, name string) (*link, error) {
 		p.locks = append(p.locks, f)
 		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 			p.close()
-			return nil, fmt.Errorf("%s already registered in this worktree", key)
+			return nil, fmt.Errorf("%s already registered in this project", key)
 		}
 	}
 	if role == "master" {

@@ -217,3 +217,64 @@ func TestQueuedReviewModeSurvivesRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardReportWithoutGitOrVerdict(t *testing.T) {
+	tempProject(t)
+	t.Setenv("PATH", t.TempDir())
+	root, cwd, err := sessionPaths()
+	if err != nil || root == "" || root != cwd {
+		t.Fatal(root, cwd, err)
+	}
+	a, b := pair(t)
+	assign(t, a)
+	first := a.current.ID
+	next := requestFor("B")
+	next.Objective = "follow-up"
+	if got := a.tool("task_assign", next); !strings.Contains(got, "QUEUED") {
+		t.Fatal(got)
+	}
+	a.completed("completed")
+	relay(a, b)
+	b.startAuto("work")
+	text := strings.Repeat("完整报告", 3000) + "末尾证据"
+	b.fromServer(encode(object{"method": "item/completed", "params": object{
+		"threadId": b.thread, "turnId": b.turn,
+		"item": object{"type": "agentMessage", "phase": "final_answer", "text": text},
+	}}))
+	b.completed("completed")
+	relay(b, a)
+	if a.active.kind != "review" || !strings.Contains(a.sent[len(a.sent)-1], text) {
+		t.Fatal("Master did not receive the full answer")
+	}
+	a.startAuto("review")
+	a.finalAnswer = "PASS in ordinary prose is not a formal decision"
+	a.completed("completed")
+	a.reconcile()
+	c := checkBook(t, a, "REPORTED")
+	if c.Task.Review != nil || c.Task.Report.Summary != text || c.Notified == "" || c.latest().Ack == "" ||
+		a.busy() || a.current != nil || a.extendDelivery("交付：commit") {
+		t.Fatal("unexpected verdict, delivery or notification", c.Task.State)
+	}
+	relay(a, b)
+	relay(b, a)
+	a.reconcile()
+	if a.current == nil || a.current.ID == first || a.current.Objective != next.Objective || len(a.waiting()) != 0 {
+		t.Fatal("REPORTED did not release the queue", a.events)
+	}
+}
+
+func TestMissingReviewCannotAuthorizeDelivery(t *testing.T) {
+	tempRepo(t)
+	a, b := pair(t)
+	a.begin()
+	a.user = "implement\n交付：commit"
+	a.tool("task_assign", requestFor("B"))
+	a.completed("completed")
+	deliverAttempt(t, a, b, 0)
+	a.finalAnswer = "PASS"
+	a.completed("completed")
+	c := checkBook(t, a, "FAILED")
+	if !c.Task.strict() || c.Task.Delivery == nil || len(c.Steps) != 0 || a.shipping != "" {
+		t.Fatal("missing strict verdict authorized delivery")
+	}
+}

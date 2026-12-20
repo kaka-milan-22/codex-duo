@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -59,6 +60,24 @@ func projectRoot() (string, error) {
 	return filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
 }
 
+// Share one session across a Git worktree. Outside Git the physical
+// directory is the project. Manual Codex terminals keep their launch cwd.
+func sessionPaths() (root, cwd string, err error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", "", err
+	}
+	cwd, err = filepath.EvalSymlinks(wd)
+	if err != nil {
+		return "", "", err
+	}
+	root, err = projectRoot()
+	if err != nil {
+		root = cwd
+	}
+	return root, cwd, nil
+}
+
 func integrationCommand(cmd string) bool {
 	switch cmd {
 	case "up", "status", "attach", "detach", "down", "doctor":
@@ -70,7 +89,13 @@ func integrationCommand(cmd string) bool {
 func integration(action string, args []string) error {
 	f := flag.NewFlagSet("codex-duo "+action, flag.ContinueOnError)
 	var master, worker string
-	var safe, noAuto, strictReview bool
+	var safe, noAuto, strictReview, all bool
+	if action == "status" {
+		f.BoolVar(&all, "all", false, "list live managed sessions and manual agents across all projects for this user")
+	}
+	if action == "down" {
+		f.BoolVar(&all, "all", false, "stop this user's managed sessions across all projects, interrupting active tasks")
+	}
 	if action == "up" {
 		f.StringVar(&master, "master", "A", "Master name")
 		f.StringVar(&worker, "worker", "B", "Worker name")
@@ -96,7 +121,14 @@ func integration(action string, args []string) error {
 	if _, err := exec.LookPath("tmux"); err != nil && action != "status" {
 		return errors.New("tmux required for managed sessions. Install tmux or use master / worker directly")
 	}
-	root, err := projectRoot()
+	if all {
+		dirs, err := projectDirs()
+		if err != nil {
+			return err
+		}
+		return manageAll(action, dirs, os.Stdout)
+	}
+	root, _, err := sessionPaths()
 	if err != nil {
 		return err
 	}
@@ -104,14 +136,11 @@ func integration(action string, args []string) error {
 	if err = privateDir(dir); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(dir+"/lifecycle.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	lock, err := lockLifecycle(dir, syscall.LOCK_EX)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
 	s := session{Root: root}
 	found, err := s.load()
 	if err != nil {
@@ -162,12 +191,12 @@ func integration(action string, args []string) error {
 		fmt.Println("Stopped", sessionName(root))
 		return nil
 	}
-	clients, err := s.tmux("list-clients", "-t", s.ID, "-F", "#{client_name}")
+	ui, err := s.uiStatus()
 	if err != nil {
 		return err
 	}
 	if action == "detach" {
-		if clients == "" {
+		if ui == "detached" {
 			fmt.Println("Already detached")
 			return nil
 		}
@@ -180,11 +209,7 @@ func integration(action string, args []string) error {
 		}
 		return err
 	}
-	if clients == "" {
-		fmt.Println("UI · detached")
-	} else {
-		fmt.Println("UI · attached")
-	}
+	fmt.Println("UI ·", ui)
 	if action == "status" {
 		v, _ := s.state(s.Panes[0])
 		showRole(s.Panes[0].Name, s.NoAuto, root, v.Agent.RoleVersion)
@@ -192,13 +217,13 @@ func integration(action string, args []string) error {
 			return err
 		}
 	}
-	if err = s.describe(); err != nil {
+	if err = s.describe(os.Stdout, false); err != nil {
 		return err
 	}
 	if action == "status" {
 		return nil
 	}
-	if clients != "" {
+	if ui == "attached" {
 		fmt.Println("Already attached · use codex-duo detach before switching terminals")
 		return nil
 	}
@@ -210,6 +235,29 @@ func integration(action string, args []string) error {
 		return nil
 	}
 	return s.attach(lock)
+}
+
+func lockLifecycle(dir string, flags int) (*os.File, error) {
+	lock, err := os.OpenFile(dir+"/lifecycle.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(lock.Fd()), flags); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func (s session) uiStatus() (string, error) {
+	clients, err := s.tmux("list-clients", "-t", s.ID, "-F", "#{client_name}")
+	if err != nil {
+		return "", err
+	}
+	if clients == "" {
+		return "detached", nil
+	}
+	return "attached", nil
 }
 
 func isTerminal() bool {
@@ -249,30 +297,42 @@ func (s session) tmux(args ...string) (string, error) {
 const sessionFormat = "#{session_id} #{pid} #{session_name} #{@duo_owner}"
 const paneFormat = "#{session_id} #{pid} #{window_id} #{pane_id} #{?pane_dead,0,#{pane_pid}} #{pane_dead}"
 
-func (s *session) load() (bool, error) {
-	st, err := os.Lstat(s.socket())
+func hasDuoSocket(path string) (bool, error) {
+	st, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if st.Mode()&os.ModeSocket == 0 {
-		return false, errors.New("unexpected file at Duo socket path")
+	if st.Mode()&os.ModeSocket == 0 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Getuid() {
+		return false, errors.New("invalid Duo socket or owner")
+	}
+	return true, nil
+}
+
+func socketGone(path string) bool {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		c.Close()
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) || os.IsNotExist(err)
+}
+
+func (s *session) load() (bool, error) {
+	if ok, err := hasDuoSocket(s.socket()); err != nil || !ok {
+		return false, err
 	}
 	out, err := s.tmux("list-sessions", "-F", sessionFormat)
 	if err != nil {
-		c, e := net.DialTimeout("unix", s.socket(), time.Second)
-		if e == nil {
-			c.Close()
-		}
-		if errors.Is(e, syscall.ECONNREFUSED) || os.IsNotExist(e) {
+		if socketGone(s.socket()) {
 			return false, nil
 		}
 		return false, err
 	}
 	var m session
-	if readJSON(s.manifest(), &m) != nil || m.Root != s.Root || filepath.Dir(m.Dir) != projectDir(s.Root) || !strings.HasPrefix(filepath.Base(m.Dir), "run-") ||
+	if readRegistryJSON(s.manifest(), &m) != nil || m.Root != s.Root ||
+		filepath.Clean(m.Dir) != m.Dir || filepath.Dir(m.Dir) != projectDir(s.Root) || !strings.HasPrefix(filepath.Base(m.Dir), "run-") ||
 		len(m.Panes) != 2 || m.Panes[0].Role != "master" || m.Panes[1].Role != "worker" ||
 		out != m.signature() {
 		return false, errors.New("unknown tmux session or stale ownership record, refusing to manage it")
@@ -468,20 +528,29 @@ func (s session) stop() error {
 		}
 	}
 }
-func (s session) describe() error {
+func (s session) describe(out io.Writer, brief bool) error {
 	live, err := s.live()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s %s · %s · strict-review=%t · %s\n", sessionName(s.Root), s.ID, (config{safe: s.Safe}).mode(), s.StrictReview, s.Dir)
+	if !brief {
+		fmt.Fprintf(out, "%s %s · %s · strict-review=%t · %s\n", sessionName(s.Root), s.ID, (config{safe: s.Safe}).mode(), s.StrictReview, s.Dir)
+	}
 	var states [2]paneState
 	for i, p := range s.Panes {
 		state, e := s.state(p)
 		status := "OFFLINE"
-		info := ""
-		if live[p.Pane] && e == nil {
+		online := live[p.Pane] && e == nil
+		if online {
 			states[i] = state
 			status = state.Agent.Status
+		}
+		if brief {
+			fmt.Fprintf(out, "  %s  pid=%d  %s\n", p.title(), p.PID, status)
+			continue
+		}
+		info := ""
+		if online {
 			info = "thread=" + state.Agent.Thread
 			if state.Agent.Current != nil {
 				info += fmt.Sprintf(" task=%s %s reworks=%d", *state.Agent.Current, state.Task, state.Reworks)
@@ -504,7 +573,7 @@ func (s session) describe() error {
 				info += " last=" + last
 			}
 		}
-		fmt.Printf("%s  %s %s pid=%d  %s  %s\n", p.title(), p.Window, p.Pane, p.PID, status, info)
+		fmt.Fprintf(out, "%s  %s %s pid=%d  %s  %s\n", p.title(), p.Window, p.Pane, p.PID, status, info)
 	}
 	if !paired(states[0], states[1]) {
 		return errors.New("incomplete Duo session, inspect logs before explicit down and up")

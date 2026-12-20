@@ -18,10 +18,6 @@ type queuedTask struct {
 	Plan                 *deliveryPlan
 }
 
-func (l *loop) holdManual() bool {
-	return l.cfg.role == "worker" && l.current != nil
-}
-
 func (l *loop) knownWorker(name string) bool {
 	if l.mention != "" && l.mention != name {
 		return false
@@ -86,7 +82,12 @@ func (l *loop) assignRequest(a assignment) (object, error) {
 		return nil, errors.New("a standalone delivery directive cannot start a new assignment")
 	}
 	l.seq++
-	r := queuedTask{assignment: a, ID: fmt.Sprintf("task-%s-%d", l.thread, l.seq), Master: l.cfg.name, Safe: l.cfg.safe, Dispatch: "automatic", Plan: authorize(l.user), ReviewMode: standardReview}
+	r := queuedTask{assignment: a, ID: fmt.Sprintf("task-%s-%d", l.thread, l.seq), Master: l.cfg.name, Safe: l.cfg.safe, Dispatch: "automatic", ReviewMode: standardReview}
+	// One human directive authorizes one delivery, even when this turn
+	// creates multiple tasks. Consume it only after successful admission.
+	if !l.deliveryUsed {
+		r.Plan = authorize(l.user)
+	}
 	if l.cfg.strictReview || r.ReviewExisting || r.Plan != nil {
 		r.ReviewMode = strictReview
 		if strings.ContainsAny(r.Test, "\r\n") {
@@ -119,14 +120,16 @@ func (l *loop) assignRequest(a assignment) (object, error) {
 			return nil, l.fault
 		}
 		l.waitingInput[r.ID] = l.user
+		l.deliveryUsed = l.deliveryUsed || r.Plan != nil
 		l.event("request.queued", object{"request_id": r.ID, "target": r.Target, "review_mode": r.ReviewMode, "dispatch": r.Dispatch, "offline": l.peer.Thread == ""})
-		return object{"task_id": r.ID, "state": "QUEUED", "target": r.Target, "review_mode": r.ReviewMode, "online": l.peer.Thread != "", "next": "Tell user queued, not started. End turn now. Do not poll."}, nil
+		return object{"task_id": r.ID, "state": "QUEUED", "target": r.Target, "review_mode": r.ReviewMode, "delivery_requested": r.Plan != nil, "online": l.peer.Thread != ""}, nil
 	}
 	if err := l.startRequest(r, l.user); err != nil {
 		return nil, err
 	}
 	l.active.id = r.ID
-	return object{"task_id": r.ID, "target": r.Target, "review_mode": r.ReviewMode, "delivery_requested": r.Plan != nil, "state": l.current.State, "peer_status": l.peer.Status, "next": "If explicitly requested call task_wait now, otherwise end turn now for automatic delivery."}, nil
+	l.deliveryUsed = l.deliveryUsed || r.Plan != nil
+	return object{"task_id": r.ID, "target": r.Target, "review_mode": r.ReviewMode, "delivery_requested": r.Plan != nil, "state": l.current.State, "peer_status": l.peer.Status}, nil
 }
 
 func (l *loop) startRequest(r queuedTask, original string) error {
