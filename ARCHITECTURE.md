@@ -1,4 +1,4 @@
-# Codex Duo v2.3.0 架构
+# Codex Duo v2.3.1 架构
 
 ## Role Protocol v1
 
@@ -42,7 +42,11 @@ journal.go 在锁内校验身份、状态和序号，经 fsync、rename 和目�
 
 ## Snapshot 与交付
 
-snapshot.go 哈希 HEAD、status、index、diff、文件 mode 和字节，未变的 untracked 基线只省略审核正文。单文件和审核 diff 各限 192 KiB，附加文本限 4 MiB。拒绝冲突、二进制、symlink 和敏感路径。漂移触发 STALE，普通同范围交付最多只读复验一次。旧任务按归档审核或 post-commit 指纹更新查询视图，不写当前 journal。
+snapshot.go 哈希 HEAD、status、index、完整 diff、文件 mode 和字节。默认从审核正文和读取命令中省略未变的 untracked 基线。复验已有工作时，Master 可在 task_assign 指定 `review_existing=true` 将这些文件纳入审核。两种方式生成同一 Snapshot ID，保留基线缺失检查和交付归属。单文件和 Git metadata 各限 192 KiB，tracked patch 和合成新增文本各限 4 MiB。拒绝冲突、二进制、symlink 和敏感路径。无法无损传输的非 UTF-8 diff 会阻止审核。
+
+审核 diff 在 192 KiB 以内时直接注入。超出时 reviewer.go 将同一 Snapshot 的 diff 按行分为最多 16 KiB 的页，超长行在 UTF-8 字符边界拆分。仅当前 Master 审核 Turn 可调用 `task_diff(task_id, page)`，页码从 1 开始。自动审核和 task_wait 共用该路径。页正文仅保存在当前 audit 内存中，Duo 的事件日志只记录页码、大小和 Snapshot。重复取页不能替代漏读的页。PASS 要求全部页已返回、独立读源码及复测证据有效，并在提交结论与 Turn 结束时复核 Snapshot。返工后重新计数。
+
+漂移触发 STALE，普通同范围交付最多只读复验一次。旧任务按归档审核或 post-commit 指纹更新查询视图，不写当前 journal。
 
 delivery.go 仅解析 Master 原始人工请求。普通交付按观测编辑或有效报告确认归属，既有 dirty 文件须不变。首发绑定分支、完整 Snapshot 和逐文件清单，Master 必须独立逐项读取和复测。Worker 自报无法授权。
 

@@ -21,7 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const version = "v2.3.0"
+const version = "v2.3.1"
 
 type config struct {
 	role, name, root, logPath, resume, peerName string

@@ -1,3 +1,20 @@
+# Codex Duo v2.3.1 验收报告
+
+2026-12-20（UTC+8），darwin/arm64，Go 1.27.4。回归覆盖大 Diff 的采集、分发、独立复验和交付边界。归档与 Binary 的 SHA-256 见 [Release Notes](RELEASE_NOTES_v2.3.1.md)。
+
+| 验证 | 结果 |
+| --- | --- |
+| `DUO_LIVE_GUARD=1 go test -count=1 -v ./...` | 从 Git index 导出源码后运行，顶层 71 PASS，0 FAIL，0 SKIP |
+| `DUO_LIVE_GUARD=1 go test -race -count=1 -v ./...` | 顶层 71 PASS，0 FAIL，0 SKIP |
+| `go vet ./...`、`go mod verify`、`gofmt -l *.go` | 通过，格式检查无输出 |
+| macOS Apple Silicon 打包 | 工作目录与导出源码独立构建的 Binary 逐字节一致。通过 ad hoc 签名校验、SHA256SUMS 和 Release Manifest 校验 |
+
+新增五项测试覆盖纯 tracked 大 Diff、已有改动与 untracked 新文件混合、192 KiB 边界、UTF-8 长行、4 MiB 上限和 `review_existing`。通过本地测试驱动模拟 Master 与 Worker，验证逐页重组、重复取页、漏页拒绝 PASS、错误任务和角色、task_wait 路径以及审核后 Snapshot 漂移。Native Worker Guard 在两种权限下均拒绝未审核的 commit。
+
+本次未在发布 Binary 上重跑 v2.3.0 的完整双 TUI 场景，未验证 Linux。以下为历史版本记录。
+
+---
+
 # Codex Duo v2.3.0 验收报告
 
 2026-12-20（UTC+8），darwin/arm64，Go 1.27.4，Codex CLI 0.179.0，Git 2.54.0，tmux 3.8。**GO**，范围为已测的本地 1 Master + 1 Worker 协作、手动恢复、tmux 和隔离 Git 交付。发布包及校验值见 [Release Notes](RELEASE_NOTES_v2.3.md)。

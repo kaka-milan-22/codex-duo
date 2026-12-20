@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.1 · 2026-12-20
+
+修复 tracked Diff 或合并后的审核 Diff 超过 192 KiB 时任务失败的问题。Master 逐页读取大 Diff，漏页阻止 PASS。用 `review_existing=true` 可复验当前 worktree 中已有的 untracked 文件。升级后需新建 Master Thread 注册 `task_diff`。
+
+单文件仍限 192 KiB。tracked patch 和合成新增文本各限 4 MiB。详见 [Release Notes](RELEASE_NOTES_v2.3.1.md)。
+
 ## v2.3.0 · 2026-12-20
 
 Role Protocol v1 在新建和恢复 Thread 时绑定身份与职责。Master 默认将工程任务交给 Worker，独立审核后按授权交付。保留显式 `@Worker`，支持 `--no-auto-delegate`。

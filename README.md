@@ -1,8 +1,8 @@
-# Codex Duo v2.3.0
+# Codex Duo v2.3.1
 
 在同一个 Git worktree 中，用两个独立的原生 Codex TUI 完成开发和审核。你只需向 Master 描述需求。Master 负责规划和独立验收，Worker 负责实现、测试和返工。**v2.3 默认启用自动派单，无需输入 `@Worker`。**
 
-[下载 macOS Apple Silicon 版本](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.0/codex-duo-v2.3.0-darwin-arm64.tar.gz) · [校验文件](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.0/SHA256SUMS) · [Release Notes](RELEASE_NOTES_v2.3.md) · [验收报告](TEST_REPORT.md)
+[下载 macOS Apple Silicon 版本](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.1/codex-duo-v2.3.1-darwin-arm64.tar.gz) · [校验文件](https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.1/SHA256SUMS) · [Release Notes](RELEASE_NOTES_v2.3.1.md) · [验收报告](TEST_REPORT.md)
 
 ## 安装
 
@@ -10,9 +10,9 @@
 
 ```bash
 (
-  base=https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.0
-  archive=codex-duo-v2.3.0-darwin-arm64.tar.gz
-  dest="$HOME/.local/share/codex-duo/v2.3.0"
+  base=https://github.com/kaka-milan-22/codex-duo/releases/download/v2.3.1
+  archive=codex-duo-v2.3.1-darwin-arm64.tar.gz
+  dest="$HOME/.local/share/codex-duo/v2.3.1"
   tmp=$(mktemp -d) &&
   cd "$tmp" &&
   curl -fLO "$base/$archive" &&
@@ -21,12 +21,12 @@
   mkdir -p "$dest" &&
   tar -xzf "$archive" -C "$dest"
 ) &&
-export PATH="$HOME/.local/share/codex-duo/v2.3.0:$PATH" &&
+export PATH="$HOME/.local/share/codex-duo/v2.3.1:$PATH" &&
 codex-duo --version &&
 codex-duo doctor
 ```
 
-归档 SHA-256 为 `4aad8ffd0a35226f9f3aa38feff44cd531bf407384d53e6acf85ee5aef700944`。Binary 使用 ad hoc 签名，未经 Apple 公证。要在新 Shell 中使用此版本，可将上面的 `export PATH=…` 单独写入自己的 Shell 配置。
+归档 SHA-256 为 `f4aa12f5d1665dc88331de0a9e162e0862da136a78ceb923a457577005f7ae03`。Binary 使用 ad hoc 签名，未经 Apple 公证。要在新 Shell 中使用此版本，可将上面的 `export PATH=…` 单独写入自己的 Shell 配置。
 
 <details>
 <summary>从源码构建</summary>
@@ -83,6 +83,16 @@ iTerm2 显示两个原生 Tab，关闭可能删除 Window。标题适配依赖 i
 
 `--timeout` 默认 30m。日志和收据须保密。
 
+## 大 Diff 复验
+
+超过 192 KiB 的 Diff 由 Master 通过 `task_diff` 分页读取。全部页返回并通过独立验收后才能 PASS。单文件仍限 192 KiB，tracked patch 与合成新增文本各限 4 MiB。旧版 Thread 没有新工具，升级后请新建 Master Thread。
+
+若旧任务因 `diff too large` 失败，先等在途任务结束，核对最新 worktree，再向 Master 发送以下请求，补上原验收条件和测试命令。
+
+> 只读复验现有实现。派单时设置 `review_existing=true`，包括已存在的 untracked 文件。核对完整 Diff、源码和测试，独立复测。禁止重复开发、提交或发布。
+
+新任务审核当前 Snapshot，保留旧任务的失败记录。该选项不改变既有文件的交付归属。
+
 ## Git 交付
 
 默认只审核。自动派单和显式派单共用 Git 2.54 配置式 Hooks。无需 @，例如
@@ -97,14 +107,14 @@ iTerm2 显示两个原生 Tab，关闭可能删除 Window。标题适配依赖 i
 首发清单和 GitHub Release 要求 Git 明确配置公开 handle 及匹配的 GitHub noreply，author 与 committer 须一致。清单绑定固定消息和身份摘要 `public_identity_sha256`，即 `name <email>` 无换行的 SHA-256。为空仅供检查，身份变更须重新生成、授权和审核。额外 Commit 头部（含签名）会阻止自动交付。
 
 ```bash
-codex-duo manifest --initial --release v2.3.0 --repo OWNER/REPO
+codex-duo manifest --initial --release v2.3.1 --repo OWNER/REPO
 ```
 
-在根目录将输出保存到项目外私有文件。核对路径、mode 和 SHA-256，用 `shasum -a 256` 对含末尾换行的文件计算摘要。首发要求无 refs、空 index、完整源码只读复验。带资产发布需匹配的 github.com origin、gh 写权限、`RELEASE_NOTES_v2.3.md` 和 `dist/v2.3.0/` 下的归档及 SHA256SUMS。确认后替换占位符，在新任务末尾写两行。
+在根目录将输出保存到项目外私有文件。核对路径、mode 和 SHA-256，用 `shasum -a 256` 对含末尾换行的文件计算摘要。首发要求无 refs、空 index、完整源码只读复验。带资产发布需匹配的 github.com origin、gh 写权限、`RELEASE_NOTES_v2.3.1.md` 和 `dist/v2.3.1/` 下的归档及 SHA256SUMS。确认后替换占位符，在新任务末尾写两行。
 
 ```text
 首发发布清单：OWNER/REPO SHA256
-交付：commit push tag v2.3.0 release
+交付：commit push tag v2.3.1 release
 ```
 
 仅首发用 `manifest --initial`、`首发清单：SHA256` 和 `交付：commit`。常规带资产发布去掉 `--initial`，用 `发布清单：OWNER/REPO SHA256`。失败不自动重推。

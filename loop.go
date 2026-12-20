@@ -28,11 +28,12 @@ type agent struct {
 }
 
 type assignment struct {
-	Target       string `json:"target"`
-	Objective    string `json:"objective"`
-	Instructions string `json:"instructions"`
-	Criteria     string `json:"acceptance_criteria"`
-	Test         string `json:"test_command"`
+	Target         string `json:"target"`
+	Objective      string `json:"objective"`
+	Instructions   string `json:"instructions"`
+	Criteria       string `json:"acceptance_criteria"`
+	Test           string `json:"test_command"`
+	ReviewExisting bool   `json:"review_existing,omitempty"`
 }
 type observation struct {
 	Turn   string `json:"turn_id"`

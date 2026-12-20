@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const maxDiff = 192 << 10
+const (
+	maxDiff       = 192 << 10 // individual files, Git metadata and release documents
+	maxPatchBytes = 4 << 20   // per source: tracked patch and synthetic additions
+)
 
 type fileStamp struct {
 	Mode os.FileMode
@@ -50,13 +53,18 @@ func allowed(name string) bool {
 // reverted in the worktree. No temporary index or Git writes.
 func capture() (snapshot, error) { return captureForReview(nil) }
 
-// Always hash the entire tree, including unchanged untracked files. Only
-// omit those files from the review payload when a baseline is available.
 func captureForReview(base baselineFiles) (snapshot, error) {
+	return captureSnapshot(base, false)
+}
+
+// Always hash the entire tree, including unchanged untracked files. Only
+// omit those files from ordinary reviews. An explicit re-review includes
+// them without losing the original baseline or its missing-file checks.
+func captureSnapshot(base baselineFiles, reviewExisting bool) (snapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s := snapshot{stamps: map[string]fileStamp{}, untracked: baselineFiles{}}
-	git := func(args ...string) (string, error) {
+	gitOutput := func(limit int, args ...string) (string, error) {
 		c := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "--no-pager"}, args...)...)
 		r, err := c.StdoutPipe()
 		if err != nil {
@@ -65,14 +73,18 @@ func captureForReview(base baselineFiles) (snapshot, error) {
 		if err = c.Start(); err != nil {
 			return "", err
 		}
-		b, readErr := io.ReadAll(io.LimitReader(r, maxDiff+1))
+		b, readErr := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 		r.Close()
 		waitErr := c.Wait()
-		if len(b) > maxDiff || readErr != nil || waitErr != nil {
-			return "", fmt.Errorf("git %s failed or exceeded %d bytes", args[0], maxDiff)
+		if len(b) > limit {
+			return "", fmt.Errorf("git %s output exceeds %d bytes", args[0], limit)
+		}
+		if readErr != nil || waitErr != nil {
+			return "", fmt.Errorf("git %s failed", args[0])
 		}
 		return string(b), nil
 	}
+	git := func(args ...string) (string, error) { return gitOutput(maxDiff, args...) }
 	root, err := git("rev-parse", "--show-prefix")
 	if err != nil || root != "\n" {
 		return s, fmt.Errorf("run codex-duo from the Git worktree root")
@@ -120,13 +132,13 @@ func captureForReview(base baselineFiles) (snapshot, error) {
 		skip := false
 		if entry[:2] == "??" {
 			s.untracked[name] = stamp
-			skip = base[name] == stamp
+			skip = !reviewExisting && base[name] == stamp
 		}
 		if s.Head == "unborn" || entry[:2] == "??" {
 			part := fmt.Sprintf("\n--- /dev/null\n+++ b/%s\n+%s\n", name, strings.ReplaceAll(string(b), "\n", "\n+"))
 			extra.WriteString(part)
-			if extra.Len() > 4<<20 {
-				return s, fmt.Errorf("snapshot exceeds 4 MiB")
+			if extra.Len() > maxPatchBytes {
+				return s, fmt.Errorf("snapshot additions exceed %d bytes", maxPatchBytes)
 			}
 			if !skip {
 				selected.WriteString(part)
@@ -143,7 +155,7 @@ func captureForReview(base baselineFiles) (snapshot, error) {
 		}
 	}
 	if s.Head != "unborn" && len(s.Files) > 0 {
-		s.Diff, err = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--")
+		s.Diff, err = gitOutput(maxPatchBytes, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--")
 		if err != nil {
 			return s, err
 		}
@@ -155,9 +167,6 @@ func captureForReview(base baselineFiles) (snapshot, error) {
 	fmt.Fprintf(h, "%s\x00%s", index, s.Diff)
 	io.WriteString(h, extra.String())
 	s.Diff += selected.String()
-	if base != nil && len(s.Diff) > maxDiff {
-		return s, fmt.Errorf("diff too large")
-	}
 	if len(read) > 0 {
 		s.Read = "cat -- " + strings.Join(read, " ")
 	}
